@@ -47,7 +47,15 @@ def validated(key, value):
         raise ValueError(key)
     if type(default) is int and (
         value < 0
-        or (key.endswith("_ms") or key in {"decision_batch_size", "embed_index_batch_size"})
+        or (
+            key.endswith("_ms")
+            or key in {
+                "decision_batch_size",
+                "embed_index_batch_size",
+                "progressive_top_k",
+                "on_demand_sticky_max_keep",
+            }
+        )
         and not value
     ):
         raise ValueError(key)

@@ -66,7 +66,11 @@ for (const name of Object.keys(variants)) {
   const view = {
     ready: variant.make(),
     onContext: variant.onContext || undefined,
-    apiGet(ep) { calls.push(ep); return Promise.resolve({ status: 'ok', data: {} }); },
+    apiGet(ep) {
+      calls.push(ep);
+      const data = ep === 'overview' ? { router_mode: 'on_demand' } : {};
+      return Promise.resolve({ status: 'ok', data });
+    },
     apiPost(ep) { calls.push(ep); return Promise.resolve({ status: 'ok', data: {} }); }
   };
   const window = {
@@ -81,7 +85,7 @@ for (const name of Object.keys(variants)) {
     FileReader: function () {},
     Array, Object, String, Number, Boolean, Error
   };
-  doms[name] = dom;
+  doms[name] = { dom, els };
   vm.createContext(sandbox);
   let crashed = false;
   try { vm.runInContext(appSrc, sandbox, { filename: 'app.js' }); }
@@ -97,7 +101,8 @@ for (const name of Object.keys(variants)) {
 setTimeout(() => {
   // Read the DOM after Promise microtasks have resolved.
   for (const name of Object.keys(output)) {
-    output[name].theme = doms[name]._theme;
+    output[name].theme = doms[name].dom._theme;
+    output[name].modeDot = doms[name].els['sr-dot-mode']?.className;
   }
   process.stdout.write(JSON.stringify(output));
 }, 20);
@@ -118,6 +123,7 @@ def test_static_frontend_contract() -> None:
 
     assert '<script src="/api/plugin/page/bridge-sdk.js"></script>' in html
     assert "data-theme" in html
+    assert '<option value="on_demand">on_demand（常驻按需·保缓存）</option>' in html
     for page in ("overview", "resources", "prompts", "playground", "traces"):
         assert f'id="page-{page}"' in html
 
@@ -166,6 +172,7 @@ def test_boot_theme_and_endpoint_contract(tmp_path: Path) -> None:
     for name, theme in expected_theme.items():
         assert data[name]["crashed"] is False, name
         assert data[name]["theme"] == theme, (name, data[name])
+        assert data[name]["modeDot"] == "status-dot", name
         # boot() must always continue to load the overview, even if ready() breaks.
         assert data[name]["firstCall"] == "overview", (name, data[name])
         for endpoint in data[name]["calls"]:

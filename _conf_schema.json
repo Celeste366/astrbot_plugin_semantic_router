@@ -5,6 +5,7 @@
     "default": "active",
     "options": [
       "active",
+      "on_demand",
       "shadow",
       "bypass"
     ]

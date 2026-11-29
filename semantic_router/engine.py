@@ -16,6 +16,7 @@ from .api import registration_revision, registrations
 from .constants import BASELINE_KEY, META_ID, META_NAME, PLUGIN_NAME, TURN_KEY
 from .contracts import (
     CandidateTrace,
+    DecisionMode,
     MetaToolMode,
     ResourceKind,
     ResourcePolicy,
@@ -35,12 +36,18 @@ from .discovery.extractor import (
     tool_document,
 )
 from .discovery.sidecar import read_sidecars
-from .meta_tool.search_tools import SearchToolsMetaTool
+from .meta_tool.search_tools import SearchToolsMetaTool, build_search_tools_description
+from .policy.dependency import DependencyGraph
 from .policy.selector import Selector
-from .policy.session_sticky import SessionStickyStore, history_tool_names
+from .policy.session_sticky import (
+    SessionStickyStore,
+    chronological_history_tool_names,
+    history_tool_names,
+)
 from .prompt_router.rewriter import SKILLS_BLOCK, PromptRewriter, append_text
 from .providers.circuit_breaker import ProviderUnavailable
 from .providers.native_adapters import DecisionAdapter, EmbeddingAdapter, RerankAdapter
+from .retrieval.tokenizer import tokenize_query
 
 
 @dataclass(slots=True)
@@ -54,6 +61,7 @@ class TurnState:
     trace: RoutingDecisionTrace
     turn_number: int
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    resident_resource_ids: set[str] = field(default_factory=set)
 
 
 class SemanticRouterEngine:
@@ -358,9 +366,16 @@ class SemanticRouterEngine:
 
     def note_tool(self, event, tool):
         state = event.get_extra(TURN_KEY)
-        if state is not None and tool.name in state.pool.tool_name_to_resource_id:
-            key = state.pool.umo, state.pool.conversation_id
-            self.sticky.note(key, state.turn_number, tool.name)
+        if state is None:
+            return
+        rid = state.pool.tool_name_to_resource_id.get(tool.name)
+        if rid is None or (
+            state.settings.router_mode == RouterMode.ON_DEMAND
+            and rid in state.resident_resource_ids
+        ):
+            return
+        key = state.pool.umo, state.pool.conversation_id
+        self.sticky.note(key, state.turn_number, tool.name)
 
     @staticmethod
     def eligible(event, settings):
@@ -529,22 +544,39 @@ class SemanticRouterEngine:
             pool.conversation_id = pool.request_id
         docs = self.turn_documents(pool)
         key = pool.umo, pool.conversation_id
-        turn = self.sticky.begin(key, settings.sticky_turns)
-        names = list(
-            dict.fromkeys(
-                self.sticky.recent(key)
-                + history_tool_names(req.contexts or [], settings.sticky_turns)
-            )
-        )
         allowed = self.selector.allowed(pool, docs)
-        pool.sticky_resource_ids = set(
-            [
-                pool.tool_name_to_resource_id[name]
-                for name in names
-                if name in pool.tool_name_to_resource_id
-                and pool.tool_name_to_resource_id[name] in allowed
-            ][: settings.sticky_max_keep]
-        )
+        on_demand = settings.router_mode == RouterMode.ON_DEMAND
+        resident = {}
+        if on_demand:
+            resident = self.selector.select_resident(pool, docs, settings)
+            eligible_names = {
+                name
+                for name, rid in pool.tool_name_to_resource_id.items()
+                if rid in allowed and rid not in resident
+            }
+            # Stale permissions and newly pinned tools must not spend sticky slots.
+            self.sticky.retain(key, eligible_names)
+            turn = self.sticky.begin(
+                key,
+                settings.on_demand_sticky_turns,
+                max_keep=settings.on_demand_sticky_max_keep,
+            )
+        else:
+            turn = self.sticky.begin(key, settings.sticky_turns)
+            names = list(
+                dict.fromkeys(
+                    self.sticky.recent(key)
+                    + history_tool_names(req.contexts or [], settings.sticky_turns)
+                )
+            )
+            pool.sticky_resource_ids = set(
+                [
+                    pool.tool_name_to_resource_id[name]
+                    for name in names
+                    if name in pool.tool_name_to_resource_id
+                    and pool.tool_name_to_resource_id[name] in allowed
+                ][: settings.sticky_max_keep]
+            )
         trace = RoutingDecisionTrace(
             pool.request_id,
             time(),
@@ -556,27 +588,50 @@ class SemanticRouterEngine:
             tokens_before=pool.initial_estimated_tokens,
         )
         plan = self.rewriter.parse(original_prompt or "", self.fragments.values())
-        query = None
+        state = TurnState(
+            req,
+            pool,
+            settings,
+            docs,
+            plan,
+            None,
+            trace,
+            turn,
+            resident_resource_ids=set(resident),
+        )
         try:
-            if not self.generation and allowed:
-                raise RuntimeError("resource index initializing")
-            query = self.build_query(event, req, names)
-            trace.query_primary, trace.query_retrieval = (
-                query.primary,
-                query.retrieval_text,
-            )
-            ranked, score, candidates = await self.recall(
-                query, allowed, settings, docs, trace, baseline
-            )
-            reasons = self.selector.select(pool, docs, settings, ranked)
-            add_meta = settings.meta_tool_mode == MetaToolMode.ALWAYS or (
-                settings.meta_tool_mode == MetaToolMode.CONDITIONAL
-                and score >= settings.meta_wake_floor
-                and bool(allowed - reasons.keys())
-            )
-            self.apply(
-                req, plan, pool, docs, settings, reasons, add_meta, trace, candidates
-            )
+            if on_demand:
+                reasons = self._apply_on_demand(
+                    state, resident, eligible_names, allowed
+                )
+            else:
+                if not self.generation and allowed:
+                    raise RuntimeError("resource index initializing")
+                query = state.query = self.build_query(event, req, names)
+                trace.query_primary, trace.query_retrieval = (
+                    query.primary,
+                    query.retrieval_text,
+                )
+                ranked, score, candidates = await self.recall(
+                    query, allowed, settings, docs, trace, baseline
+                )
+                reasons = self.selector.select(pool, docs, settings, ranked)
+                add_meta = settings.meta_tool_mode == MetaToolMode.ALWAYS or (
+                    settings.meta_tool_mode == MetaToolMode.CONDITIONAL
+                    and score >= settings.meta_wake_floor
+                    and bool(allowed - reasons.keys())
+                )
+                self.apply(
+                    req,
+                    plan,
+                    pool,
+                    docs,
+                    settings,
+                    reasons,
+                    add_meta,
+                    trace,
+                    candidates,
+                )
         except Exception as exc:
             logger.warning(f"Semantic Router: route failed ({type(exc).__name__})")
             trace.degraded_stages.append("internal_error")
@@ -589,6 +644,13 @@ class SemanticRouterEngine:
                 trace.selected_tool_count = trace.initial_tool_count
                 trace.tokens_after = trace.tokens_before
                 self.annotate(trace, [], reasons, pool, docs)
+            elif on_demand:
+                layer2 = [
+                    tool
+                    for rid, tool in pool.tools_by_resource_id.items()
+                    if rid in reasons and rid not in resident
+                ]
+                self._install_on_demand(state, resident, allowed, reasons, layer2)
             else:
                 self.apply(
                     req,
@@ -605,11 +667,65 @@ class SemanticRouterEngine:
         pool.loaded_resource_ids.update(reasons)
         trace.latency_ms["total"] = (monotonic() - started) * 1000
         trace.degraded_stages = list(dict.fromkeys(trace.degraded_stages))
-        event.set_extra(
-            TURN_KEY, TurnState(req, pool, settings, docs, plan, query, trace, turn)
-        )
+        event.set_extra(TURN_KEY, state)
         self.submit_trace(trace)
         return trace
+
+    def _apply_on_demand(self, state, resident, eligible_names, allowed):
+        pool, docs, settings = state.pool, state.documents, state.settings
+        key = pool.umo, pool.conversation_id
+        limit = settings.on_demand_sticky_max_keep
+        ordered_names = self.sticky.ordered(key)
+        if not ordered_names and state.request.contexts:
+            history = chronological_history_tool_names(
+                state.request.contexts, settings.on_demand_sticky_turns
+            )
+            ordered_names = [name for name in history if name in eligible_names][
+                -limit:
+            ]
+            self.sticky.note_many(key, state.turn_number, ordered_names)
+        by_name = pool.tool_name_to_resource_id
+        sticky_ids = list(
+            dict.fromkeys(
+                by_name[name] for name in ordered_names if name in eligible_names
+            )
+        )[:limit]
+        pool.sticky_resource_ids.update(sticky_ids)
+        reasons = {**resident, **dict.fromkeys(sticky_ids, Reason.STICKY_SESSION)}
+
+        tools = pool.tools_by_resource_id
+        closed = DependencyGraph().expand(reasons, pool, docs, allowed, max_depth=None)
+        dependencies = closed - reasons.keys()
+        reasons.update(dict.fromkeys(dependencies, Reason.DEPENDENCY_COMPLETED))
+        extra_tools = sorted(
+            (tools[rid] for rid in dependencies & tools.keys()),
+            key=lambda tool: tool.name,
+        )
+        layer2 = [tools[rid] for rid in sticky_ids] + extra_tools
+        self._install_on_demand(state, resident, allowed, reasons, layer2)
+        self.sticky.note_many(
+            key, state.turn_number, (tool.name for tool in extra_tools)
+        )
+        return reasons
+
+    def _install_on_demand(self, state, resident, allowed, reasons, layer2):
+        pool, docs = state.pool, state.documents
+        tools = pool.tools_by_resource_id
+        layer1 = [tools[rid] for rid in resident if rid in tools]
+        if (
+            state.settings.meta_tool_mode != MetaToolMode.DISABLED
+            and META_NAME not in pool.tool_name_to_resource_id
+        ):
+            description = build_search_tools_description(allowed, resident, docs)
+            layer1.append(SearchToolsMetaTool(self, description))
+            reasons[META_ID] = Reason.META_TOOL
+        layer1.sort(key=lambda tool: tool.name)
+
+        selection = layer1 + layer2
+        output = state.prompt.render(pool.skills_by_resource_id, set(resident), docs)
+        self._record_selection(state.trace, [], reasons, pool, docs, selection, output)
+        state.request.func_tool = ToolSet(selection)
+        state.request.system_prompt = output
 
     def apply(
         self, req, plan, pool, docs, settings, reasons, add_meta, trace, candidates
@@ -622,6 +738,12 @@ class SemanticRouterEngine:
             tools.append(self.meta)
             reasons[META_ID] = Reason.META_TOOL
         output = plan.render(pool.skills_by_resource_id, chosen, docs)
+        self._record_selection(trace, candidates, reasons, pool, docs, tools, output)
+        if settings.router_mode == RouterMode.ACTIVE:
+            req.func_tool = ToolSet(sorted(tools, key=lambda tool: tool.name))
+            req.system_prompt = output
+
+    def _record_selection(self, trace, candidates, reasons, pool, docs, tools, output):
         trace.selected_tool_count = len(tools)
         trace.tokens_after = estimate(output) + sum(
             estimate(
@@ -632,9 +754,6 @@ class SemanticRouterEngine:
             for t in tools
         )
         self.annotate(trace, candidates, reasons, pool, docs)
-        if settings.router_mode == RouterMode.ACTIVE:
-            req.func_tool = ToolSet(sorted(tools, key=lambda tool: tool.name))
-            req.system_prompt = output
 
     def annotate(self, trace, candidates, reasons, pool, docs):
         by_id = {
@@ -672,6 +791,87 @@ class SemanticRouterEngine:
         except Exception as exc:
             logger.warning(f"Semantic Router: trace unavailable ({type(exc).__name__})")
 
+    @staticmethod
+    def _lexical_matches(terms, fields):
+        fields = [field.casefold() for field in fields]
+        return sum(any(term in field for field in fields) for term in terms)
+
+    async def _progressive_recall(
+        self, built, remaining, settings, docs, probe, persona
+    ):
+        top_k = settings.progressive_top_k
+        if settings.router_mode == RouterMode.ON_DEMAND:
+            top_k = min(top_k, settings.on_demand_sticky_max_keep)
+        if not self.generation:
+            probe.degraded_stages.append("index_initializing_lexical")
+            terms = set(tokenize_query(built.retrieval_text))
+            scored = []
+            for rid in remaining & docs.keys():
+                doc = docs[rid]
+                score = (
+                    3
+                    * self._lexical_matches(terms, [doc.name, *doc.enrichment.aliases])
+                    + 2 * self._lexical_matches(terms, doc.enrichment.use_cases)
+                    + self._lexical_matches(terms, [doc.description, doc.origin])
+                )
+                if score > 0:
+                    scored.append((score, rid))
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            return dict.fromkeys(
+                (rid for _, rid in scored[:top_k]), Reason.FALLBACK_RETAINED
+            )
+
+        progressive_settings = replace(
+            settings,
+            decision_mode=DecisionMode.OFF,
+            final_top_k=top_k,
+            low_threshold=min(settings.low_threshold, 0.03),
+            gray_keep_threshold=min(settings.gray_keep_threshold, 0.03),
+            high_threshold=min(settings.high_threshold, 0.08),
+        )
+        ranked, _, candidates = await self.recall(
+            built, remaining, progressive_settings, docs, probe, persona
+        )
+        if "rerank_fallback_wrrf" in probe.degraded_stages and not any(
+            candidate.dense_score is not None for candidate in candidates
+        ):
+            terms = set(tokenize_query(built.retrieval_text))
+            lexical_ids = []
+            for candidate in candidates:
+                doc = docs[candidate.resource_id]
+                if (candidate.bm25_score or 0) > 0 or self._lexical_matches(
+                    terms, [doc.name, doc.description, *doc.enrichment.aliases]
+                ):
+                    lexical_ids.append(candidate.resource_id)
+            ranked = dict.fromkeys(lexical_ids[: len(ranked)], Reason.FALLBACK_RETAINED)
+        return ranked
+
+    def _progressive_selection(self, state, docs, ranked):
+        pool, settings = state.pool, state.settings
+        loaded = pool.loaded_resource_ids
+        chosen = self.selector.select(pool, docs, settings, ranked, progressive=True)
+        added = chosen.keys() - loaded
+        if settings.router_mode != RouterMode.ON_DEMAND:
+            return added, False
+
+        tool_ids = pool.tools_by_resource_id.keys()
+        used = len((loaded - state.resident_resource_ids) & tool_ids)
+        slots = settings.on_demand_sticky_max_keep - used
+        if len(added & tool_ids) <= slots:
+            return added, False
+
+        # Reserve room for the whole dependency closure so all appended tools
+        # can survive the next turn with the same order.
+        accepted = {}
+        added = set()
+        for rid, reason in ranked.items():
+            trial = {**accepted, rid: reason}
+            chosen = self.selector.select(pool, docs, settings, trial, progressive=True)
+            new_ids = chosen.keys() - loaded
+            if len(new_ids & tool_ids) <= slots:
+                accepted, added = trial, new_ids
+        return added, True
+
     async def progressive_search(self, state, query, attach):
         async with state.lock:
             pool, settings = state.pool, state.settings
@@ -693,7 +893,7 @@ class SemanticRouterEngine:
             if remaining:
                 try:
                     built = self.query_builder.build(prompt=query, contexts=())
-                    ranked, _, _ = await self.recall(
+                    ranked = await self._progressive_recall(
                         built,
                         remaining,
                         settings,
@@ -703,10 +903,11 @@ class SemanticRouterEngine:
                     )
                     # Recheck policy after awaiting providers and keep the request's original permission ceiling.
                     docs = self.turn_documents(pool)
-                    chosen = self.selector.select(
-                        pool, docs, settings, ranked, progressive=True
+                    added, capacity_limited = self._progressive_selection(
+                        state, docs, ranked
                     )
-                    added = chosen.keys() - pool.loaded_resource_ids
+                    if capacity_limited:
+                        text = "剩余粘性名额不足，匹配能力需要和依赖一起挂载。"
                     tools = sorted(
                         (
                             pool.tools_by_resource_id[rid]
@@ -737,6 +938,12 @@ class SemanticRouterEngine:
                             parts.insert(0, build_skills_prompt(skills))
                         if attach(tools):
                             pool.loaded_resource_ids.update(added)
+                            if tools:
+                                self.sticky.note_many(
+                                    (pool.umo, pool.conversation_id),
+                                    state.turn_number,
+                                    (tool.name for tool in tools),
+                                )
                             text = append_text(
                                 "已挂载能力："
                                 + ", ".join(docs[rid].name for rid in sorted(added)),

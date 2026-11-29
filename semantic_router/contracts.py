@@ -30,6 +30,7 @@ class ResourcePolicy(str, enum.Enum):
 
 class RouterMode(str, enum.Enum):
     ACTIVE = "active"
+    ON_DEMAND = "on_demand"
     SHADOW = "shadow"
     BYPASS = "bypass"
 
@@ -136,6 +137,9 @@ class RouterSettings:
     always_keep_resources: list[str] = field(default_factory=list)
     scope_umos: list[str] = field(default_factory=list)
     scope_is_blacklist: bool = True
+    on_demand_sticky_turns: int = 5
+    on_demand_sticky_max_keep: int = 8
+    progressive_top_k: int = 4
 
 
 @dataclass(slots=True)

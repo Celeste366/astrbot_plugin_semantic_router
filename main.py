@@ -206,8 +206,10 @@ class SemanticRouterPlugin(Star):
     async def mode(self, event: AstrMessageEvent, mode: str = ""):
         if not event.is_admin():
             return
-        if mode not in ("active", "shadow", "bypass"):
-            yield event.plain_result("用法：/srouter mode <active|shadow|bypass>")
+        if mode not in ("active", "on_demand", "shadow", "bypass"):
+            yield event.plain_result(
+                "用法：/srouter mode <active|on_demand|shadow|bypass>"
+            )
             return
         await self.engine.save_settings_dict({"router_mode": mode})
         yield event.plain_result(f"路由模式已切换为 {mode}。")

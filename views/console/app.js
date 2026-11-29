@@ -163,7 +163,8 @@
   function updateHeroPills(data, settings) {
     var mode = String(data.router_mode || data.mode || "unknown");
     $("sr-mode").textContent = mode;
-    setDot("sr-dot-mode", mode === "active" ? "" : (mode === "shadow" ? "warn" : "off"));
+    var enabled = mode === "active" || mode === "on_demand";
+    setDot("sr-dot-mode", enabled ? "" : (mode === "shadow" ? "warn" : "off"));
 
     var providers = data.providers || {};
     var embed = providers.embedding || {};

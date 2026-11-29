@@ -9,7 +9,7 @@ class DependencyGraph:
         queue = deque((rid, 0) for rid in sorted(selected))
         while queue:
             rid, depth = queue.popleft()
-            if depth >= max_depth:
+            if max_depth is not None and depth >= max_depth:
                 continue
             doc = documents.get(rid)
             tool = pool.tools_by_resource_id.get(rid)

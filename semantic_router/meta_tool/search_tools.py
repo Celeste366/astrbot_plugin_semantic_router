@@ -6,12 +6,34 @@ from astrbot.core.pipeline.process_stage.follow_up import _ACTIVE_AGENT_RUNNERS
 from ..constants import META_NAME, TURN_KEY
 from ..contracts import RouterMode
 
+DEFAULT_DESCRIPTION = "按能力描述查找并启用本轮可用的附加工具或技能。"
+
+
+def build_search_tools_description(allowed_ids, resident_ids, docs) -> str:
+    groups: dict[str, set[str]] = {}
+    for rid in allowed_ids - set(resident_ids):
+        if (doc := docs.get(rid)) is not None:
+            groups.setdefault(doc.origin or "AstrBot", set()).add(doc.name)
+    if not groups:
+        return DEFAULT_DESCRIPTION
+    overview = "、".join(
+        f"{origin}({', '.join(sorted(names)[:2])})"
+        for origin, names in sorted(groups.items())
+    )
+    if len(overview) > 360:
+        overview = overview[:359] + "…"
+    return (
+        f"{DEFAULT_DESCRIPTION}能力概览：{overview}。"
+        "当前仅挂载常驻工具；若用户需求涉及上述或其他未挂载能力，"
+        "请先调用本工具搜索启用，切勿直接回复缺少该功能。"
+    )
+
 
 class SearchToolsMetaTool(FunctionTool):
-    def __init__(self, engine):
+    def __init__(self, engine, description: str | None = None):
         super().__init__(
             name=META_NAME,
-            description="按能力描述查找并启用本轮可用的附加工具或技能。",
+            description=DEFAULT_DESCRIPTION if description is None else description,
             parameters={
                 "type": "object",
                 "properties": {
@@ -32,7 +54,8 @@ class SearchToolsMetaTool(FunctionTool):
         if (
             state is None
             or state.pool.umo != event.unified_msg_origin
-            or state.settings.router_mode != RouterMode.ACTIVE
+            or state.settings.router_mode
+            not in (RouterMode.ACTIVE, RouterMode.ON_DEMAND)
         ):
             return "当前轮次没有可用的工具发现状态。"
         if not isinstance(query, str) or not query.strip():
