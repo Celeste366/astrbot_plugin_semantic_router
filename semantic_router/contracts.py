@@ -108,7 +108,7 @@ class PromptFragment:
 
 @dataclass(slots=True)
 class RouterSettings:
-    router_mode: RouterMode = RouterMode.ACTIVE
+    router_mode: RouterMode = RouterMode.ON_DEMAND
     meta_tool_mode: MetaToolMode = MetaToolMode.ALWAYS
     meta_wake_floor: float = 0.08
     max_meta_calls_per_turn: int = 3

@@ -458,7 +458,7 @@
         state.overview = ov;
         var providers = ov.providers || {};
 
-        $("sr-set-router-mode").value = enumVal(s.router_mode, "active");
+        $("sr-set-router-mode").value = enumVal(s.router_mode, "on_demand");
         $("sr-set-meta-mode").value = enumVal(s.meta_tool_mode, "always");
         $("sr-set-decision-mode").value = enumVal(s.decision_mode, "off");
         $("sr-set-fallback").value = enumVal(s.ultimate_fallback_strategy, "keep_all");

@@ -114,7 +114,7 @@ Upgrading plugin code via Option A or `git pull` + reload preserves `plugin_data
 
 | Key | Default | Valid Values / Notes |
 |---|---|---|
-| `router_mode` | `"active"` | `"active"` \| `"shadow"` \| `"bypass"` (`shadow` logs traces without mutating LLM tools) |
+| `router_mode` | `"on_demand"` | `"on_demand"` \| `"active"` \| `"shadow"` \| `"bypass"` (`on_demand` keeps pinned tools + `search_tools` + ordered sticky tail; `shadow` logs traces without mutating LLM tools) |
 | `embedding_provider_id` | `""` | Empty = auto-select first available native embedding provider |
 | `fallback_embedding_provider_ids` | `[]` | List of backup native embedding provider IDs |
 | `rerank_provider_id` | `""` | Empty = auto-select first available native rerank provider |
@@ -199,7 +199,7 @@ Inspect recent AstrBot logs (`docker logs --tail 50 astrbot` or host log file):
 - `/srouter status` — prints `/overview` JSON
 - `/srouter test <sentence>` — dry-runs routing with current conversation history
 - `/srouter reindex [force]` — runs incremental reindex (`force` resets vector cache for current profile)
-- `/srouter mode <active|shadow|bypass>` — switches `router_mode` live
+- `/srouter mode <on_demand|active|shadow|bypass>` — switches `router_mode` live
 
 ### WebUI Backend Routes (`semantic_router/webui/routes.py`)
 All routes are registered under `/api/plug/astrbot_plugin_semantic_router/`:

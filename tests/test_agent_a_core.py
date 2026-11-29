@@ -257,6 +257,7 @@ def test_main_import_with_mock_host(host):
 
 
 def test_guarded_mcp_and_handoff_are_original_instances(router):
+    router.settings.save({"router_mode": "active"})
     guard = _PermissionGuardedTool(MCPTool("lookup"))
     handoff = _PermissionGuardedTool(HandoffTool("research"))
     req = ProviderRequest(ToolSet([guard, handoff]), "lookup")
@@ -273,6 +274,7 @@ def test_guarded_mcp_and_handoff_are_original_instances(router):
 
 
 def test_simultaneous_turn_pools_are_isolated(router):
+    router.settings.save({"router_mode": "active"})
     async def run():
         a, b = AstrMessageEvent("test:session:a"), AstrMessageEvent("test:session:b")
         req_a = ProviderRequest(
@@ -372,6 +374,7 @@ def test_meta_hot_loads_original_wrappers_and_returns_prompt(router, host, mode)
 
 
 def test_prompt_pruning_and_preserving_untagged_suffix(router):
+    router.settings.save({"router_mode": "active"})
     kept = SkillInfo("keep", "/keep/SKILL.md")
     off = SkillInfo("skip", "/skip/SKILL.md")
     router.current_skills.return_value = [kept, off]
@@ -399,7 +402,11 @@ def test_prompt_pruning_and_preserving_untagged_suffix(router):
 )
 def test_ultimate_fallback_preserves_expected_tools(router, strategy, expected):
     router.settings.save(
-        {"ultimate_fallback_strategy": strategy, "always_keep_resources": ["pinned"]}
+        {
+            "router_mode": "active",
+            "ultimate_fallback_strategy": strategy,
+            "always_keep_resources": ["pinned"],
+        }
     )
     router.retriever.retrieve.side_effect = RuntimeError("secret")
     tools = ToolSet([FunctionTool("alpha"), FunctionTool("pinned")])

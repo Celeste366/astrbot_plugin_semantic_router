@@ -72,7 +72,7 @@ def test_chat_guarded_tool_and_progressive_discovery(host, tmp_path, mode):
     pinned = FunctionTool("pinned", "always available")
     async def run():
         engine, _, _ = make_engine(host, tmp_path, [wrapped, pinned])
-        engine.settings.save({"always_keep_resources": ["pinned"]})
+        engine.settings.save({"router_mode": "active", "always_keep_resources": ["pinned"]})
         await engine.start()
         try:
             await engine.trigger_reindex()
@@ -108,7 +108,7 @@ def test_provider_timeouts_open_breakers_and_route_continues(host, tmp_path):
     tool = FunctionTool("lookup", "lookup documents")
     async def run():
         engine, embedding, rerank = make_engine(host, tmp_path, [tool])
-        engine.settings.save({"embed_timeout_ms": 1, "rerank_timeout_ms": 1})
+        engine.settings.save({"router_mode": "active", "embed_timeout_ms": 1, "rerank_timeout_ms": 1})
         await engine.start()
         try:
             await engine.trigger_reindex()

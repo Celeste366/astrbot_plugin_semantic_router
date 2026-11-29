@@ -2,10 +2,10 @@
   "router_mode": {
     "description": "工作模式",
     "type": "string",
-    "default": "active",
+    "default": "on_demand",
     "options": [
-      "active",
       "on_demand",
+      "active",
       "shadow",
       "bypass"
     ]

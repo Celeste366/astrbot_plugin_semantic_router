@@ -57,23 +57,25 @@ def schemas(req):
 
 
 def test_on_demand_config_and_command(router, host):
-    assert router.settings.router().router_mode == host.contracts.RouterMode.ACTIVE
+    assert router.settings.router().router_mode == host.contracts.RouterMode.ON_DEMAND
     assert router.settings.router().sticky_turns == 3
     assert router.settings.router().sticky_max_keep == 4
     root = Path(__file__).resolve().parents[1]
     native = json.loads((root / "_conf_schema.json").read_text())
     assert native["router_mode"]["options"] == [
-        "active",
         "on_demand",
+        "active",
         "shadow",
         "bypass",
     ]
-    assert native["router_mode"]["default"] == "active"
+    assert native["router_mode"]["default"] == "on_demand"
 
     plugin = import_module(f"{root.name}.main").SemanticRouterPlugin
     event = SimpleNamespace(is_admin=lambda: True, plain_result=lambda text: text)
 
     async def run():
+        to_active = plugin.mode(SimpleNamespace(engine=router), event, "active")
+        assert [result async for result in to_active] == ["路由模式已切换为 active。"]
         command = plugin.mode(SimpleNamespace(engine=router), event, "on_demand")
         assert [result async for result in command] == ["路由模式已切换为 on_demand。"]
 
