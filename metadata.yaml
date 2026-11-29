@@ -1,0 +1,7 @@
+name: astrbot_plugin_semantic_router
+display_name: Semantic Router
+desc: 按需路由 AstrBot 工具、技能和功能提示词。
+version: v0.1.0
+author: yuanxia
+repo: https://github.com/Celeste366/astrbot_plugin_semantic_router
+astrbot_version: ">=4.29.4,<5"

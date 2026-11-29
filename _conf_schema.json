@@ -1,0 +1,132 @@
+{
+  "router_mode": {
+    "description": "工作模式",
+    "type": "string",
+    "default": "active",
+    "options": [
+      "active",
+      "shadow",
+      "bypass"
+    ]
+  },
+  "embedding_provider_id": {
+    "description": "向量提供商（留空自动选择）",
+    "type": "string",
+    "default": "",
+    "options": [
+      ""
+    ]
+  },
+  "fallback_embedding_provider_ids": {
+    "description": "向量回退提供商",
+    "type": "list",
+    "default": [],
+    "options": []
+  },
+  "rerank_provider_id": {
+    "description": "重排提供商（留空自动选择）",
+    "type": "string",
+    "default": "",
+    "options": [
+      ""
+    ]
+  },
+  "fallback_rerank_provider_ids": {
+    "description": "重排回退提供商",
+    "type": "list",
+    "default": [],
+    "options": []
+  },
+  "decision_mode": {
+    "description": "决策增强模式",
+    "type": "string",
+    "default": "off",
+    "options": [
+      "off",
+      "gray_zone",
+      "always"
+    ]
+  },
+  "decision_provider_id": {
+    "description": "决策提供商（留空使用宿主默认）",
+    "type": "string",
+    "default": "",
+    "options": [
+      ""
+    ]
+  },
+  "meta_tool_mode": {
+    "description": "工具发现模式",
+    "type": "string",
+    "default": "always",
+    "options": [
+      "always",
+      "conditional",
+      "disabled"
+    ]
+  },
+  "always_keep_resources": {
+    "description": "始终开启的资源名称或 ID",
+    "type": "list",
+    "default": []
+  },
+  "vector_top_k": {
+    "description": "向量召回数量",
+    "type": "int",
+    "default": 30
+  },
+  "bm25_top_k": {
+    "description": "关键词召回数量",
+    "type": "int",
+    "default": 20
+  },
+  "rerank_max_candidates": {
+    "description": "重排候选上限",
+    "type": "int",
+    "default": 30
+  },
+  "final_top_k": {
+    "description": "业务资源保留上限",
+    "type": "int",
+    "default": 10
+  },
+  "low_threshold": {
+    "description": "最低相关性阈值",
+    "type": "float",
+    "default": 0.06
+  },
+  "gray_keep_threshold": {
+    "description": "灰区召回阈值",
+    "type": "float",
+    "default": 0.08
+  },
+  "high_threshold": {
+    "description": "高置信阈值",
+    "type": "float",
+    "default": 0.2
+  },
+  "dropoff_ratio": {
+    "description": "相对最高分保留比",
+    "type": "float",
+    "default": 0.35
+  },
+  "decision_context_tokens": {
+    "description": "决策上下文 Token 上限",
+    "type": "int",
+    "default": 2048
+  },
+  "decision_batch_size": {
+    "description": "决策单批问题数量",
+    "type": "int",
+    "default": 16
+  },
+  "ultimate_fallback_strategy": {
+    "description": "最终降级策略",
+    "type": "string",
+    "default": "keep_all",
+    "options": [
+      "keep_all",
+      "minimal_safe"
+    ]
+  }
+}

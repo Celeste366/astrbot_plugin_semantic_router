@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>语义路由控制台</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="/api/plugin/page/bridge-sdk.js"></script>
+</head>
+<body>
+<div class="sr-app">
+  <header class="sr-header">
+    <div class="sr-title">
+      <span class="sr-logo">SR</span>
+      <div>
+        <h1>语义路由控制台</h1>
+        <p>Semantic Router · AstrBot Plugin</p>
+      </div>
+    </div>
+    <div class="sr-header-actions">
+      <span id="sr-mode" class="badge badge-muted">载入中</span>
+      <button class="btn btn-ghost" id="sr-refresh">刷新</button>
+    </div>
+  </header>
+
+  <div id="sr-conflict" class="banner banner-warn hidden"></div>
+  <div id="sr-toast" class="banner banner-info hidden"></div>
+
+  <nav class="sr-tabs" role="tablist">
+    <button class="tab active" data-page="overview">总览</button>
+    <button class="tab" data-page="resources">资源中心</button>
+    <button class="tab" data-page="prompts">提示词路由</button>
+    <button class="tab" data-page="playground">路由调试台</button>
+    <button class="tab" data-page="traces">轨迹与校准</button>
+  </nav>
+
+  <main class="sr-main">
+    <!-- 1. Overview -->
+    <section class="page active" id="page-overview">
+      <div class="card-grid" id="sr-overview-cards"></div>
+      <div class="panel">
+        <h2>运行状态</h2>
+        <div id="sr-overview-detail" class="muted">正在读取概览…</div>
+      </div>
+    </section>
+
+    <!-- 2. Resources -->
+    <section class="page" id="page-resources">
+      <div class="toolbar">
+        <input type="search" id="sr-resource-search" placeholder="搜索名称 / 资源 ID / 插件来源">
+        <select id="sr-resource-kind">
+          <option value="">全部类型</option>
+          <option value="tool">Tool</option>
+          <option value="mcp_tool">MCP</option>
+          <option value="skill">Skill</option>
+          <option value="subagent">SubAgent</option>
+        </select>
+        <button class="btn btn-ghost" id="sr-reindex">重建索引</button>
+      </div>
+      <div class="panel">
+        <table class="sr-table">
+          <thead><tr><th>资源</th><th>类型</th><th>来源</th><th>Token</th><th>策略</th><th>操作</th></tr></thead>
+          <tbody id="sr-resource-rows"><tr><td colspan="6" class="muted">载入中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. Prompt router -->
+    <section class="page" id="page-prompts">
+      <div class="toolbar">
+        <button class="btn btn-primary" id="sr-prompt-add">新建提示词片段</button>
+      </div>
+      <div id="sr-prompt-list" class="panel-list"></div>
+    </section>
+
+    <!-- 4. Playground -->
+    <section class="page" id="page-playground">
+      <div class="panel">
+        <label class="field-label" for="sr-play-prompt">测试消息</label>
+        <textarea id="sr-play-prompt" rows="3" placeholder="输入一句用户消息，例如：帮我看下 B 站这个视频"></textarea>
+        <div class="field-row">
+          <label class="field-label" for="sr-play-context">模拟历史对话（JSON 数组，可选）</label>
+          <input type="checkbox" id="sr-play-coref"> 启用指代消解场景
+        </div>
+        <textarea id="sr-play-context" rows="3" placeholder='[{"role":"user","content":"刚才那个视频"}]'></textarea>
+        <button class="btn btn-primary" id="sr-play-run">开始干跑</button>
+      </div>
+      <div class="panel" id="sr-play-result"><div class="muted">结果将在此展示。</div></div>
+    </section>
+
+    <!-- 5. Traces & calibrator -->
+    <section class="page" id="page-traces">
+      <div class="toolbar">
+        <label><input type="checkbox" id="sr-trace-degraded"> 仅看降级轮次</label>
+        <input type="number" id="sr-trace-limit" value="50" min="1" max="500" placeholder="条数">
+        <button class="btn btn-ghost" id="sr-trace-refresh">刷新轨迹</button>
+      </div>
+      <div class="panel"><div id="sr-trace-list" class="muted">载入中…</div></div>
+      <div class="panel">
+        <h2>阈值校准器（JSONL）</h2>
+        <p class="muted">每行含 is_chat_only / expected_ids / candidate_scores，网格搜索 F2 最优并满足闲聊零工具率 ≥ 0.85。</p>
+        <input type="file" id="sr-cal-file" accept=".jsonl,application/json">
+        <button class="btn btn-primary" id="sr-cal-run">运行校准</button>
+        <pre id="sr-cal-result" class="code-block muted">尚未运行。</pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- resource edit modal -->
+<div class="sr-modal hidden" id="sr-modal">
+  <div class="sr-modal-box">
+    <h2 id="sr-modal-title">编辑资源</h2>
+    <label class="field-label">别名（逗号分隔）</label>
+    <input id="sr-edit-aliases" placeholder="视频, video">
+    <label class="field-label">典型场景（逗号分隔）</label>
+    <input id="sr-edit-usecases" placeholder="看视频, 查视频信息">
+    <label class="field-label">补充描述</label>
+    <textarea id="sr-edit-desc" rows="2"></textarea>
+    <label class="field-label">依赖资源 ID（逗号分隔）</label>
+    <input id="sr-edit-depends" placeholder="tool:astrbot_file_read_tool">
+    <div class="sr-modal-actions">
+      <button class="btn btn-ghost" id="sr-modal-cancel">取消</button>
+      <button class="btn btn-primary" id="sr-modal-save">保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

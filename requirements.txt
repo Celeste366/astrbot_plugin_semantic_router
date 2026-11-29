@@ -1,0 +1,1 @@
+# Reuses dependencies bundled with AstrBot v4.29.4.
