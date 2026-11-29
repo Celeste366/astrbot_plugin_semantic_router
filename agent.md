@@ -16,8 +16,8 @@ This document is written specifically for AI coding and deployment agents respon
   2. **Hybrid Recall (`semantic_router/retrieval/`)**: Dense vector search (`SQLite` BLOB float32 + `NumPy`) fused with BM25 lexical retrieval via weighted Reciprocal Rank Fusion (`wRRF`).
   3. **Semantic Rerank (`semantic_router/rerank/`)**: Cross-encoder scoring via AstrBot native `rerank` providers, with three-zone selection (`low_threshold`, `gray_keep_threshold`, `high_threshold`, `dropoff_ratio`).
   4. **Optional Decision Refinement (`semantic_router/decision/`)**: Invokes AstrBot native `decision` provider in `gray_zone` or `always` mode (`off` by default).
-  5. **Policy, Sticky Session & Meta-Tool (`semantic_router/policy/`, `semantic_router/meta_tool/`)**: Applies `always_keep`, blacklist/whitelist overrides, dependency completion (`astrbot_file_read_tool` etc.), per-conversation sticky tools, and progressive discovery via `search_tools`.
-  6. **Prompt Routing (`semantic_router/prompt_router/`)**: Preserves core persona baseline captured at `on_llm_request(priority=999)` and dynamically prunes/injects plugin-bound prompt fragments at `priority=-999`.
+  5. **Policy, Sticky Session & Meta-Tool (`semantic_router/policy/`, `semantic_router/meta_tool/`)**: Applies `always_keep`, blacklist/whitelist overrides, dependency completion (`astrbot_file_read_tool` etc.), per-conversation sticky tools, and progressive discovery via `search_tools`. In default `on_demand` mode, layer-1 tools stay static (`always_keep` / protected + `search_tools`) with an ordered sticky tail (`(seq, last_turn)`), keeping tool order and `system_prompt` prefix cache-friendly across turns.
+  6. **Prompt Routing (`semantic_router/prompt_router/`)**: Preserves core persona baseline captured at `on_llm_request(priority=999)` and dynamically prunes/injects plugin-bound prompt fragments at `priority=-999` (skipped in `on_demand` mode to keep `system_prompt` static for KV Cache).
   7. **Observability & WebUI (`semantic_router/observability/`, `semantic_router/webui/`, `views/console/`)**: Async batched SQLite trace recording, grid-search threshold calibrator, and AstrBot Dashboard Console page (`pages: ["console"]`).
 
 ---
@@ -50,7 +50,7 @@ astrbot_plugin_semantic_router/
 │   ├── storage/                   # Persistent WAL SQLiteStore (`router.db`) & vector cache
 │   ├── observability/             # TraceRecorder async batch worker & threshold Calibrator
 │   └── webui/                     # AstrBot WebAPI route handlers (`/api/plug/astrbot_plugin_semantic_router/*`)
-└── tests/                         # 45 unit + integration + frontend contract tests
+└── tests/                         # 59 unit + integration + on_demand cache + frontend contract tests
 ```
 
 ---
@@ -144,6 +144,9 @@ Manageable via `GET/POST /api/plug/astrbot_plugin_semantic_router/settings`:
 - `embed_index_timeout_ms`: `20000` (per-batch timeout for offline document indexing; **does not trip online `CircuitBreaker`**)
 - `embed_index_batch_size`: `8` (batch size for `embed_documents`)
 - `context_user_turns`: `2`
+- `on_demand_sticky_turns`: `5` (`on_demand` sticky tool TTL in turns)
+- `on_demand_sticky_max_keep`: `8` (max sticky tools appended in ordered tail in `on_demand` mode)
+- `progressive_top_k`: `4` (max tools returned per `search_tools` invocation)
 
 ---
 
@@ -156,7 +159,7 @@ Run inside the AstrBot Python environment (temporary copy if excluding `tests/` 
 ```bash
 PYTHONPATH=/AstrBot pytest -v
 ```
-All **45 tests** across `tests/test_agent_*.py` and `tests/test_integration_e2e.py` must pass (`45 passed, 0 failed`). Remove any temporary test directory after execution.
+All **59 tests** across `tests/test_agent_*.py`, `tests/test_integration_e2e.py`, and `tests/test_on_demand_cache.py` must pass (`59 passed, 0 failed` with `node` available on `PATH`). Remove any temporary test directory after execution.
 
 ### Check 2 — Plugin Registration & WebUI Console
 Query `GET /api/v1/plugins` with `Authorization: Bearer <JWT>` and assert the `astrbot_plugin_semantic_router` entry has:
@@ -168,7 +171,7 @@ Wait ~2–5 seconds after load for background indexing (note: hot reload fires `
 - `GET /api/plug/astrbot_plugin_semantic_router/overview`
 
 If `resource_count == 0` right after hot reload, trigger `POST /api/plug/astrbot_plugin_semantic_router/reindex` with `{}` and re-check `/overview`. Assert:
-- `router_mode == "active"` (or configured mode)
+- `router_mode == "on_demand"` (or configured mode)
 - `resource_count > 0`
 - `embedding_profile` matches `<provider_id>:<model>:<dim>` (non-empty)
 - `decision_conflict == false`
@@ -228,5 +231,6 @@ Other AstrBot plugins can register prompt fragments or resource enrichments with
 1. **Empty `prompt` in `/playground`**: Sending `{"query": "..."}` or `{"message": "..."}` leaves `prompt=""`, which can cause upstream rerank APIs to error 3 times and trip the in-memory `CircuitBreaker` for 60s. Always use `{"prompt": "..."}`.
 2. **UTF-8 BOM in `cmd_config.json`**: Python `json.load()` fails with `Unexpected UTF-8 BOM` unless opened with `encoding="utf-8-sig"`.
 3. **Cloud Embedding/Rerank Latency Spikes**: Public cloud APIs (e.g., `Qwen3-Embedding-8B` / `Qwen3-VL-Reranker-8B`) occasionally exceed 1.0–1.5s; keep `embed_timeout_ms` / `rerank_timeout_ms` >= `2500` in `detail_settings.json` (and `embed_index_timeout_ms` >= `20000` for batch indexing).
-4. **`astrbot_plugin_decision` Overlap**: Always check `decision_conflict` in `/overview`. Never leave `tools_subagents_decision_enabled: true` in `astrbot_plugin_decision` while Semantic Router is in `active` mode.
+4. **`astrbot_plugin_decision` Overlap**: Always check `decision_conflict` in `/overview`. Never leave `tools_subagents_decision_enabled: true` in `astrbot_plugin_decision` while Semantic Router is in `on_demand` or `active` mode.
 5. **Re-calibration After Changing Reranker**: Threshold defaults (`0.06 / 0.08 / 0.20 / 0.35`) are calibrated for `Qwen/Qwen3-VL-Reranker-8B`. If you switch to another reranker model, run labeled evaluation data through `POST /calibrate` and apply the recommended thresholds.
+6. **Host Context Compression & KV Cache Prefix Stability**: Even with `on_demand` mode keeping tools and `system_prompt` stable, AstrBot's `ContextManager.process()` (`ContextTruncator.truncate_by_turns()`) enforces `agent_runner.config.compression.max_turns` before token compression. With a finite `max_turns` (e.g. `25`) and `trim_turns = 1`, once conversation length exceeds `max_turns * 2` non-system messages (including `_no_save` persona `begin_dialogs` and tool messages), AstrBot drops the oldest message pair from index `[1..2]` on every single turn, breaking KV Cache prefix matching (0 cached tokens). For long-conversation prompt caching, set `agent_runner.config.compression.max_turns = -1` (rely on token-based `llm_compress` via `max_context_tokens` / `fallback_max_tokens`), or use a larger `trim_turns` batch hysteresis, and review unnecessary persona `begin_dialogs`.

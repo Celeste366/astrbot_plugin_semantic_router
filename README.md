@@ -10,6 +10,9 @@
 
 ## 核心特性
 
+- **默认 `on_demand` 缓存友好按需路由**
+  - **前缀零抖动**：默认工作模式为 `on_demand`。首轮仅暴露静态 Layer 1 常驻工具（`always_keep_resources`、系统受保护工具）与 `search_tools`，并保持 `system_prompt` 与 `search_tools` 描述静态一致；通过 `search_tools` 按需热挂载的新工具按 `(seq, last_turn)` 稳定追加到末尾并在若干轮内粘性保持（`on_demand_sticky_turns` / `on_demand_sticky_max_keep`），最大化保持 LLM KV Cache 前缀命中率。
+  - **传统全动态 `active` 模式可选**：仍保留原有每轮全自动语义过滤 + Prompt 片段动态裁剪的 `active` 模式，以及仅观测不改写的 `shadow` 模式。
 - **零额外依赖，原生集成 AstrBot v4.29.4**
   - 直接复用 AstrBot 原生 `embedding` / `rerank` / `decision` Provider 体系与内置依赖（`numpy`、`aiosqlite`、`httpx`），无需额外安装第三方 Python 包。
 - **多阶段混合检索与三区筛选**
@@ -24,7 +27,7 @@
   - 按 `unified_msg_origin` + `conversation_id` 隔离会话内最近使用的工具（Sticky Session），并自动补全 `depends_on` 依赖工具，不修改宿主全局工具池。
   - 支持将常用工具加入 `always_keep_resources`（始终保留），或通过策略覆写设为 `always_keep` / `blacklist`。
 - **功能性系统提示词按需路由**
-  - 在 `on_llm_request(priority=999)` 保存核心人格基线，在 `priority=-999` 保留基线并对绑定的带标签功能片段按选中资源按需注入/裁剪。
+  - 在 `on_llm_request(priority=999)` 保存核心人格基线，在 `priority=-999` 保留基线并对绑定的带标签功能片段按选中资源按需注入/裁剪（`on_demand` 模式下默认保持系统提示词静态不变以保护前缀缓存）。
 - **内置 WebUI 控制台与网格校准**
   - 注册独立管理页面（`pages: ["console"]`），支持总览监控、资源清单与人工策略覆盖、增量/全量索引重建、配置编辑、提示词片段管理、Playground 干跑调试、历史轨迹检索及阈值网格校准（`/calibrate`）。
 
@@ -41,6 +44,9 @@
   - **Decision Provider**（可选，仅在开启 `decision_mode` 时使用）
 - **避免与 `astrbot_plugin_decision` 冲突**：
   - 若环境中同时启用了 `astrbot_plugin_decision`，请关闭其 `tools_subagents_decision_enabled`（设为 `false`），仅由本插件负责工具与子代理筛选。本插件会在 `/overview` 的 `decision_conflict` 中自动检测并提示冲突。
+- **长对话 KV Cache 命中建议（AstrBot 宿主压缩配置）**：
+  - 即便 `on_demand` 已保证工具列表与 `system_prompt` 前缀完全一致，若宿主 **Agent 上下文压缩**开启了有限的 `max_turns`（如 `25`）且 `trim_turns = 1`，一旦历史消息（含工具调用/结果及人格 `begin_dialogs`）超过 `max_turns * 2`，AstrBot 核心 `ContextTruncator.truncate_by_turns()` 会在**每一轮从历史开头删掉最老的一问一答（2 条）**，导致前缀哈希每轮断在最前面、KV Cache 读取退化为 `0`。
+  - **推荐线上配置**：将 `agent_runner.config.compression.max_turns` 设为 **`-1`**（停用按轮硬滑窗），配合 `overflow_strategy = "llm_compress"` 与明确的模型 `max_context_tokens` / `fallback_max_tokens`，在达到压缩阈值前历史只做尾部追加；或在使用有限 `max_turns` 时把 `trim_turns` 调大为批淘汰窗口（例如 `max_turns = 35`、`trim_turns = 10`），并检查是否需要精简人格 `begin_dialogs`。
 
 ### 2. 安装方式
 
@@ -62,7 +68,7 @@ git clone https://github.com/Celeste366/astrbot_plugin_semantic_router.git
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `router_mode` | `active` | 工作模式：`active`（生效过滤）、`shadow`（只记录不改写请求）、`bypass`（旁路） |
+| `router_mode` | `on_demand` | 工作模式：`on_demand`（默认，常驻工具 + 静态提示词 + `search_tools` 有序尾追保缓存）、`active`（每轮全自动筛选）、`shadow`（只记录不改写请求）、`bypass`（旁路） |
 | `meta_tool_mode` | `always` | `search_tools` 元工具模式：`always`（始终提供）、`conditional`（低置信时唤醒）、`disabled` |
 | `always_keep_resources` | `[]` | 始终开启的资源名称或 ID 列表 |
 | `decision_mode` | `off` | 决策增强模式：`off`、`gray_zone`、`always` |
@@ -86,7 +92,7 @@ git clone https://github.com/Celeste366/astrbot_plugin_semantic_router.git
 - `/srouter status` — 查看当前路由模式、已索引资源数、Provider 健康状态与决策冲突检测结果
 - `/srouter test <模拟句子>` — 基于当前会话上下文试运行路由并展示命中资源、重排分与入选原因
 - `/srouter reindex [force]` — 触发增量索引（附加 `force` 参数可强制重建当前向量配置下的全量索引）
-- `/srouter mode <active|shadow|bypass>` — 在线热切换路由工作模式
+- `/srouter mode <on_demand|active|shadow|bypass>` — 在线热切换路由工作模式
 
 ---
 
@@ -135,4 +141,4 @@ register_resource_enrichment(
 PYTHONPATH=/AstrBot pytest -v
 ```
 
-当前测试套件包含 45 个测试用例（覆盖核心引擎、策略与粘性会话、元工具热加载、Prompt 路由、检索与重排、SQLite WAL 存储、观测与校准、WebUI API 及前端契约）。
+当前测试套件包含 59 个测试用例（覆盖 `on_demand` 缓存保前缀与有序粘性尾、`search_tools` 热加载、核心引擎、策略与粘性会话、Prompt 路由、检索与重排、SQLite WAL 存储、观测与校准、WebUI API 及前端契约）。
