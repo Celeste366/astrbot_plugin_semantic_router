@@ -3,125 +3,475 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>语义路由控制台</title>
+  <meta name="color-scheme" content="light dark">
+  <title>语义路由控制台 · Semantic Router</title>
   <link rel="stylesheet" href="style.css">
   <script src="/api/plugin/page/bridge-sdk.js"></script>
 </head>
 <body>
-<div class="sr-app">
-  <header class="sr-header">
-    <div class="sr-title">
-      <span class="sr-logo">SR</span>
-      <div>
-        <h1>语义路由控制台</h1>
-        <p>Semantic Router · AstrBot Plugin</p>
+<div class="app-shell">
+  <header class="hero">
+    <div class="hero-content">
+      <div class="hero-top">
+        <div class="eyebrow">Semantic Router · AstrBot Plugin</div>
+        <div class="hero-actions">
+          <label class="liquid-switch">
+            <span>液态玻璃</span>
+            <input type="checkbox" id="sr-glass-toggle" role="switch" class="plain-switch" aria-label="液态玻璃效果">
+          </label>
+          <button class="button ghost" id="sr-refresh" type="button">刷新状态</button>
+        </div>
       </div>
-    </div>
-    <div class="sr-header-actions">
-      <span id="sr-mode" class="badge badge-muted">载入中</span>
-      <button class="btn btn-ghost" id="sr-refresh">刷新</button>
+      <h1>语义路由控制台</h1>
+      <p>通过 Embedding 混合召回、Rerank 语义重排与提示词按需注入，为每轮对话精准装载 Tool、MCP、Skill 与 SubAgent，降低主模型上下文消耗。</p>
+      <div class="hero-meta">
+        <span class="status-pill"><i class="status-dot" id="sr-dot-mode"></i>模式 <b id="sr-mode">载入中</b></span>
+        <span class="status-pill"><i class="status-dot" id="sr-dot-embed"></i><span id="sr-pill-embed">向量待检查</span></span>
+        <span class="status-pill"><i class="status-dot" id="sr-dot-rerank"></i><span id="sr-pill-rerank">重排待检查</span></span>
+        <span class="status-pill"><i class="status-dot" id="sr-dot-decision"></i><span id="sr-pill-decision">决策增强待检查</span></span>
+        <span class="status-pill" id="sr-pill-resources">0 个资源</span>
+        <span class="status-pill" id="sr-pill-conflict"><i class="status-dot" id="sr-dot-conflict"></i><span>冲突检测中</span></span>
+      </div>
     </div>
   </header>
 
   <div id="sr-conflict" class="banner banner-warn hidden"></div>
   <div id="sr-toast" class="banner banner-info hidden"></div>
 
-  <nav class="sr-tabs" role="tablist">
-    <button class="tab active" data-page="overview">总览</button>
-    <button class="tab" data-page="resources">资源中心</button>
-    <button class="tab" data-page="prompts">提示词路由</button>
-    <button class="tab" data-page="playground">路由调试台</button>
-    <button class="tab" data-page="traces">轨迹与校准</button>
+  <nav class="tabbar" role="tablist" aria-label="控制台分区">
+    <div class="native-tabs">
+      <button class="tab native-tab active" type="button" role="tab" data-page="overview">
+        <strong>总览与健康</strong>
+        <span>指标统计、Provider 与三区阈值</span>
+      </button>
+      <button class="tab native-tab" type="button" role="tab" data-page="resources">
+        <strong>资源库与策略</strong>
+        <span>Tool · MCP · Skill · SubAgent 管理</span>
+      </button>
+      <button class="tab native-tab" type="button" role="tab" data-page="settings">
+        <strong>路由与模型设置</strong>
+        <span>模式、Provider、阈值与超时参数</span>
+      </button>
+      <button class="tab native-tab" type="button" role="tab" data-page="prompts">
+        <strong>提示词路由</strong>
+        <span>功能片段按需注入与资源绑定</span>
+      </button>
+      <button class="tab native-tab" type="button" role="tab" data-page="playground">
+        <strong>路由调试台</strong>
+        <span>模拟请求干跑与相关性诊断</span>
+      </button>
+      <button class="tab native-tab" type="button" role="tab" data-page="traces">
+        <strong>轨迹与校准</strong>
+        <span>历史决策记录与 JSONL 网格校准</span>
+      </button>
+    </div>
   </nav>
 
-  <main class="sr-main">
+  <main>
     <!-- 1. Overview -->
     <section class="page active" id="page-overview">
       <div class="card-grid" id="sr-overview-cards"></div>
-      <div class="panel">
-        <h2>运行状态</h2>
-        <div id="sr-overview-detail" class="muted">正在读取概览…</div>
+      <div class="section-grid">
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Provider Health</div>
+              <h2>原生 Provider 与熔断状态</h2>
+              <p>实时展示 AstrBot 原生 Embedding、Rerank 与 Decision Provider 的可用性与连续失败计数。</p>
+            </div>
+          </div>
+          <div id="sr-provider-cards" class="provider-list">
+            <div class="muted">正在读取 Provider 状态…</div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Routing Summary</div>
+              <h2>路由策略与资源分布</h2>
+              <p>展示当前向量配置文件、三区筛选阈值区间、资源类型构成与详细诊断 JSON。</p>
+            </div>
+          </div>
+          <div id="sr-overview-detail" class="muted">正在读取概览…</div>
+        </div>
       </div>
     </section>
 
     <!-- 2. Resources -->
     <section class="page" id="page-resources">
-      <div class="toolbar">
-        <input type="search" id="sr-resource-search" placeholder="搜索名称 / 资源 ID / 插件来源">
-        <select id="sr-resource-kind">
-          <option value="">全部类型</option>
-          <option value="tool">Tool</option>
-          <option value="mcp_tool">MCP</option>
-          <option value="skill">Skill</option>
-          <option value="subagent">SubAgent</option>
-        </select>
-        <button class="btn btn-ghost" id="sr-reindex">重建索引</button>
-      </div>
-      <div class="panel">
-        <table class="sr-table">
-          <thead><tr><th>资源</th><th>类型</th><th>来源</th><th>Token</th><th>策略</th><th>操作</th></tr></thead>
-          <tbody id="sr-resource-rows"><tr><td colspan="6" class="muted">载入中…</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- 3. Prompt router -->
-    <section class="page" id="page-prompts">
-      <div class="toolbar">
-        <button class="btn btn-primary" id="sr-prompt-add">新建提示词片段</button>
-      </div>
-      <div id="sr-prompt-list" class="panel-list"></div>
-    </section>
-
-    <!-- 4. Playground -->
-    <section class="page" id="page-playground">
-      <div class="panel">
-        <label class="field-label" for="sr-play-prompt">测试消息</label>
-        <textarea id="sr-play-prompt" rows="3" placeholder="输入一句用户消息，例如：帮我看下 B 站这个视频"></textarea>
-        <div class="field-row">
-          <label class="field-label" for="sr-play-context">模拟历史对话（JSON 数组，可选）</label>
-          <input type="checkbox" id="sr-play-coref"> 启用指代消解场景
+      <div class="glass-card tool-library-card">
+        <div class="card-heading">
+          <div>
+            <div class="section-kicker">Resource Index</div>
+            <h2>能力资源库与路由策略</h2>
+            <p>为每个 Tool、MCP、Skill 或 SubAgent 单独设置「自动筛选 / 一直开启 / 屏蔽」，并补充别名、典型场景与依赖关系。</p>
+          </div>
+          <div class="native-actions">
+            <button class="button secondary" id="sr-reindex" type="button">增量重建索引</button>
+            <button class="button ghost" id="sr-reindex-force" type="button">强制全量重建</button>
+          </div>
         </div>
-        <textarea id="sr-play-context" rows="3" placeholder='[{"role":"user","content":"刚才那个视频"}]'></textarea>
-        <button class="btn btn-primary" id="sr-play-run">开始干跑</button>
+
+        <div class="network-counts" id="sr-resource-summary"></div>
+
+        <div class="tool-toolbar compact">
+          <input type="search" id="sr-resource-search" placeholder="搜索名称 / 资源 ID / 插件来源 / 描述">
+          <select id="sr-resource-kind">
+            <option value="">全部类型</option>
+            <option value="tool">Tool</option>
+            <option value="mcp_tool">MCP Tool</option>
+            <option value="skill">Skill</option>
+            <option value="subagent">SubAgent</option>
+          </select>
+          <select id="sr-resource-policy">
+            <option value="">全部策略</option>
+            <option value="auto">自动</option>
+            <option value="always_keep">一直开启</option>
+            <option value="blacklist">屏蔽</option>
+          </select>
+        </div>
+
+        <div class="tool-groups" id="sr-resource-rows">
+          <div class="muted">载入中…</div>
+        </div>
       </div>
-      <div class="panel" id="sr-play-result"><div class="muted">结果将在此展示。</div></div>
     </section>
 
-    <!-- 5. Traces & calibrator -->
-    <section class="page" id="page-traces">
-      <div class="toolbar">
-        <label><input type="checkbox" id="sr-trace-degraded"> 仅看降级轮次</label>
-        <input type="number" id="sr-trace-limit" value="50" min="1" max="500" placeholder="条数">
-        <button class="btn btn-ghost" id="sr-trace-refresh">刷新轨迹</button>
+    <!-- 3. Settings -->
+    <section class="page" id="page-settings">
+      <div class="tools-top-grid">
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Routing & Providers</div>
+              <h2>工作模式与原生提供方</h2>
+              <p>选择由 AstrBot 托管的 Embedding / Rerank / Decision Provider 与兜底策略。</p>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="sr-set-router-mode">路由工作模式</label>
+              <select id="sr-set-router-mode">
+                <option value="active">active（生效过滤）</option>
+                <option value="shadow">shadow（仅记录不改写）</option>
+                <option value="bypass">bypass（完全旁路）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sr-set-meta-mode">search_tools 发现模式</label>
+              <select id="sr-set-meta-mode">
+                <option value="always">always（常驻提供）</option>
+                <option value="conditional">conditional（按需唤醒）</option>
+                <option value="disabled">disabled（禁用）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sr-set-decision-mode">Decision 增强模式</label>
+              <select id="sr-set-decision-mode">
+                <option value="off">off（关闭）</option>
+                <option value="gray_zone">gray_zone（灰区复核）</option>
+                <option value="always">always（始终启用）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sr-set-fallback">最终兜底策略</label>
+              <select id="sr-set-fallback">
+                <option value="keep_all">keep_all（保留全部）</option>
+                <option value="minimal_safe">minimal_safe（最小安全集）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="sr-set-embed-id">Embedding Provider <span>留空自动选择</span></label>
+            <select id="sr-set-embed-id"><option value="">自动选择首个可用 Provider</option></select>
+          </div>
+          <div class="field">
+            <label for="sr-set-rerank-id">Rerank Provider <span>留空自动选择</span></label>
+            <select id="sr-set-rerank-id"><option value="">自动选择首个可用 Provider</option></select>
+          </div>
+          <div class="field">
+            <label for="sr-set-decision-id">Decision Provider <span>留空使用宿主默认</span></label>
+            <select id="sr-set-decision-id"><option value="">使用 AstrBot 默认 Decision Provider</option></select>
+          </div>
+
+          <div class="field">
+            <label for="sr-set-always-keep">始终开启资源列表 <span>逗号或换行分隔名称 / ID</span></label>
+            <textarea id="sr-set-always-keep" class="list-editor" rows="3" placeholder="例如：tool:astrbot_file_read_tool"></textarea>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Thresholds & Timeouts</div>
+              <h2>召回规模、三区阈值与超时控制</h2>
+              <p>阈值须满足 <code>low &le; gray_keep &le; high</code>；离线索引超时独立于在线查询熔断器。</p>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="sr-set-vector-k">向量召回数量</label>
+              <input id="sr-set-vector-k" type="number" min="1" step="1">
+            </div>
+            <div class="field">
+              <label for="sr-set-bm25-k">关键词召回数量</label>
+              <input id="sr-set-bm25-k" type="number" min="1" step="1">
+            </div>
+            <div class="field">
+              <label for="sr-set-rerank-max">重排候选上限</label>
+              <input id="sr-set-rerank-max" type="number" min="1" step="1">
+            </div>
+            <div class="field">
+              <label for="sr-set-final-k">业务资源保留上限</label>
+              <input id="sr-set-final-k" type="number" min="1" step="1">
+            </div>
+            <div class="field">
+              <label for="sr-set-low">最低阈值 low</label>
+              <input id="sr-set-low" type="number" min="0" max="1" step="0.01">
+            </div>
+            <div class="field">
+              <label for="sr-set-gray">灰区阈值 gray_keep</label>
+              <input id="sr-set-gray" type="number" min="0" max="1" step="0.01">
+            </div>
+            <div class="field">
+              <label for="sr-set-high">高置信阈值 high</label>
+              <input id="sr-set-high" type="number" min="0" max="1" step="0.01">
+            </div>
+            <div class="field">
+              <label for="sr-set-dropoff">相对峰值比 dropoff</label>
+              <input id="sr-set-dropoff" type="number" min="0" max="1" step="0.01">
+            </div>
+            <div class="field">
+              <label for="sr-set-embed-ms">在线 Embedding 超时 (ms)</label>
+              <input id="sr-set-embed-ms" type="number" min="100" step="100">
+            </div>
+            <div class="field">
+              <label for="sr-set-rerank-ms">在线 Rerank 超时 (ms)</label>
+              <input id="sr-set-rerank-ms" type="number" min="100" step="100">
+            </div>
+            <div class="field">
+              <label for="sr-set-idx-ms">离线索引单批超时 (ms)</label>
+              <input id="sr-set-idx-ms" type="number" min="1000" step="1000">
+            </div>
+            <div class="field">
+              <label for="sr-set-idx-batch">离线索引批大小</label>
+              <input id="sr-set-idx-batch" type="number" min="1" step="1">
+            </div>
+          </div>
+
+          <div class="scope-mode">
+            <div>
+              <strong>生效并持久化配置</strong>
+              <small>原生项保存至 AstrBot 插件配置，超时与索引批大小写入 detail_settings.json。</small>
+            </div>
+            <div class="native-actions">
+              <button class="button ghost" id="sr-settings-reload" type="button">还原读取</button>
+              <button class="button primary" id="sr-settings-save" type="button">保存设置</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="panel"><div id="sr-trace-list" class="muted">载入中…</div></div>
-      <div class="panel">
-        <h2>阈值校准器（JSONL）</h2>
-        <p class="muted">每行含 is_chat_only / expected_ids / candidate_scores，网格搜索 F2 最优并满足闲聊零工具率 ≥ 0.85。</p>
-        <input type="file" id="sr-cal-file" accept=".jsonl,application/json">
-        <button class="btn btn-primary" id="sr-cal-run">运行校准</button>
-        <pre id="sr-cal-result" class="code-block muted">尚未运行。</pre>
+    </section>
+
+    <!-- 4. Prompt router -->
+    <section class="page" id="page-prompts">
+      <div class="glass-card">
+        <div class="card-heading">
+          <div>
+            <div class="section-kicker">Prompt Routing</div>
+            <h2>功能性系统提示词片段</h2>
+            <p>核心人格基线始终保留；绑定的功能提示词仅在对应资源被路由选中时按需注入。</p>
+          </div>
+          <button class="button primary" id="sr-prompt-add" type="button">新建提示词片段</button>
+        </div>
+        <div id="sr-prompt-list" class="panel-list">
+          <div class="muted">载入中…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Playground -->
+    <section class="page" id="page-playground">
+      <div class="section-grid">
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Dry-Run Simulator</div>
+              <h2>交互式路由调试台</h2>
+              <p>在不向主模型发送真实请求的情况下，查看查询改写、阶段耗时、Token 缩减及每个候选资源的分数与原因。</p>
+            </div>
+          </div>
+
+          <div class="quick-chips">
+            <button class="button ghost btn-mini" type="button" data-sample="帮我查一下今天北京的天气">天气查询</button>
+            <button class="button ghost btn-mini" type="button" data-sample="帮我看看这个B站视频讲了什么">B站视频</button>
+            <button class="button ghost btn-mini" type="button" data-sample="早安喵，今天好累啊">纯闲聊（零业务工具）</button>
+          </div>
+
+          <div class="field">
+            <label for="sr-play-prompt">测试消息</label>
+            <textarea id="sr-play-prompt" rows="3" placeholder="输入一句用户消息，例如：帮我看看这个B站视频讲了什么"></textarea>
+          </div>
+
+          <div class="switch-row">
+            <div class="switch-copy">
+              <strong>启用指代消解测试上下文</strong>
+              <small>若下方历史对话为空，自动填充示例上下文用于检验多轮查询构造。</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="sr-play-coref">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="sr-play-context">模拟历史对话 <span>JSON 数组（可选）</span></label>
+            <textarea id="sr-play-context" class="list-editor" rows="3" placeholder='[{"role":"user","content":"刚才那个视频"}]'></textarea>
+          </div>
+
+          <div class="native-actions" style="margin-top:14px;">
+            <button class="button primary" id="sr-play-run" type="button">开始干跑</button>
+          </div>
+        </div>
+
+        <div class="glass-card" id="sr-play-result">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Routing Diagnostics</div>
+              <h2>诊断结果</h2>
+              <p>等待执行路由干跑…</p>
+            </div>
+          </div>
+          <div class="muted">点击左侧「开始干跑」后将在此展示分阶段耗时、Token 对比与候选详情。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Traces & calibrator -->
+    <section class="page" id="page-traces">
+      <div class="tools-page">
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Decision Traces</div>
+              <h2>历史路由轨迹</h2>
+              <p>展示近期真实对话的工具缩减量、阶段耗时与降级事件。</p>
+            </div>
+            <div class="native-actions">
+              <label class="liquid-switch">
+                <input type="checkbox" id="sr-trace-degraded" class="plain-switch">
+                <span>仅看降级轮次</span>
+              </label>
+              <input type="number" id="sr-trace-limit" value="50" min="1" max="500" style="width:90px;" aria-label="条数">
+              <button class="button secondary" id="sr-trace-refresh" type="button">刷新轨迹</button>
+            </div>
+          </div>
+          <div id="sr-trace-list" class="muted">载入中…</div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-heading">
+            <div>
+              <div class="section-kicker">Grid Calibrator</div>
+              <h2>阈值网格校准器（JSONL）</h2>
+              <p>每行包含 <code>is_chat_only</code> / <code>expected_ids</code> / <code>candidate_scores</code>，在满足闲聊零工具率 &ge; 0.85 约束下搜索 F2 最优阈值。</p>
+            </div>
+          </div>
+          <div class="tool-toolbar">
+            <input type="file" id="sr-cal-file" accept=".jsonl,application/json">
+            <button class="button primary" id="sr-cal-run" type="button">运行校准</button>
+          </div>
+          <pre id="sr-cal-result" class="code-block muted">尚未运行。</pre>
+        </div>
       </div>
     </section>
   </main>
 </div>
 
-<!-- resource edit modal -->
+<!-- Resource edit modal -->
 <div class="sr-modal hidden" id="sr-modal">
   <div class="sr-modal-box">
-    <h2 id="sr-modal-title">编辑资源</h2>
-    <label class="field-label">别名（逗号分隔）</label>
-    <input id="sr-edit-aliases" placeholder="视频, video">
-    <label class="field-label">典型场景（逗号分隔）</label>
-    <input id="sr-edit-usecases" placeholder="看视频, 查视频信息">
-    <label class="field-label">补充描述</label>
-    <textarea id="sr-edit-desc" rows="2"></textarea>
-    <label class="field-label">依赖资源 ID（逗号分隔）</label>
-    <input id="sr-edit-depends" placeholder="tool:astrbot_file_read_tool">
+    <h2 id="sr-modal-title">编辑资源元数据</h2>
+    <div class="field">
+      <label for="sr-edit-aliases">别名 <span>逗号分隔</span></label>
+      <input id="sr-edit-aliases" type="text" placeholder="视频, video">
+    </div>
+    <div class="field">
+      <label for="sr-edit-usecases">典型场景 <span>逗号分隔</span></label>
+      <input id="sr-edit-usecases" type="text" placeholder="看视频, 查视频信息">
+    </div>
+    <div class="field">
+      <label for="sr-edit-desc">补充描述</label>
+      <textarea id="sr-edit-desc" rows="3"></textarea>
+    </div>
+    <div class="field">
+      <label for="sr-edit-depends">依赖资源 ID <span>逗号分隔</span></label>
+      <input id="sr-edit-depends" type="text" placeholder="tool:astrbot_file_read_tool">
+    </div>
     <div class="sr-modal-actions">
-      <button class="btn btn-ghost" id="sr-modal-cancel">取消</button>
-      <button class="btn btn-primary" id="sr-modal-save">保存</button>
+      <button class="button ghost" id="sr-modal-cancel" type="button">取消</button>
+      <button class="button primary" id="sr-modal-save" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Prompt fragment modal -->
+<div class="sr-modal hidden" id="sr-prompt-modal">
+  <div class="sr-modal-box">
+    <h2 id="sr-prompt-modal-title">编辑提示词片段</h2>
+    <div class="two-col">
+      <div class="field">
+        <label for="sr-pf-id">片段 ID</label>
+        <input id="sr-pf-id" type="text" placeholder="plugin:guide">
+      </div>
+      <div class="field">
+        <label for="sr-pf-title">标题</label>
+        <input id="sr-pf-title" type="text" placeholder="使用规范">
+      </div>
+      <div class="field">
+        <label for="sr-pf-plugin">来源插件</label>
+        <input id="sr-pf-plugin" type="text" placeholder="可选">
+      </div>
+      <div class="field">
+        <label for="sr-pf-priority">优先级</label>
+        <input id="sr-pf-priority" type="number" value="0" step="1">
+      </div>
+    </div>
+    <div class="field">
+      <label for="sr-pf-bind">绑定资源 ID <span>逗号分隔</span></label>
+      <input id="sr-pf-bind" type="text" placeholder="tool:uapi_weather, mcp:bilibili_readonly:bili_video_info">
+    </div>
+    <div class="switch-row">
+      <div class="switch-copy">
+        <strong>一直开启</strong>
+        <small>开启后即使绑定资源未被选中，也始终保留该提示词片段。</small>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="sr-pf-always">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="switch-row">
+      <div class="switch-copy">
+        <strong>启用片段</strong>
+        <small>关闭后此提示词不会注入系统提示词。</small>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="sr-pf-enabled" checked>
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="field">
+      <label for="sr-pf-content">提示词内容</label>
+      <textarea id="sr-pf-content" rows="4" placeholder="输入按需注入的系统提示词内容…"></textarea>
+    </div>
+    <div class="sr-modal-actions">
+      <button class="button ghost" id="sr-prompt-modal-cancel" type="button">取消</button>
+      <button class="button primary" id="sr-prompt-modal-save" type="button">保存片段</button>
     </div>
   </div>
 </div>
