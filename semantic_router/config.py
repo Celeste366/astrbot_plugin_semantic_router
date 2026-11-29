@@ -16,6 +16,8 @@ PROVIDER_DEFAULTS = {
 DEFAULTS = {
     **asdict(RouterSettings()),
     **PROVIDER_DEFAULTS,
+    "embed_timeout_ms": 2500,
+    "rerank_timeout_ms": 2500,
     "context_user_turns": 2,
     "embed_index_timeout_ms": 20000,
     "embed_index_batch_size": 8,
