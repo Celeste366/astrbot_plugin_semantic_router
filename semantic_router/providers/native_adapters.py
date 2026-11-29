@@ -78,16 +78,29 @@ class NativeBackend:
         raise ProviderUnavailable(f"{self.kind} providers unavailable")
 
     def status(self):
+        active_ids = {pid for pid, _ in self.ordered()}
+        seen = {}
+        for pid, provider in self.ordered():
+            seen[pid] = provider
+        for provider in self.instances():
+            seen.setdefault(provider_id(provider), provider)
+        providers = []
+        for pid, provider in seen.items():
+            entry = {
+                "id": pid,
+                "model": provider_model(provider),
+                "available": self.breakers[pid].available,
+                "failures": self.breakers[pid].failures,
+                "active": pid in active_ids,
+            }
+            if hasattr(provider, "get_dim"):
+                dim = provider.get_dim()
+                if isinstance(dim, int) and dim > 0:
+                    entry["dim"] = dim
+            providers.append(entry)
         return {
             "available": self.is_available,
-            "providers": [
-                {
-                    "id": pid,
-                    "available": self.breakers[pid].available,
-                    "failures": self.breakers[pid].failures,
-                }
-                for pid, _ in self.ordered()
-            ],
+            "providers": providers,
         }
 
 

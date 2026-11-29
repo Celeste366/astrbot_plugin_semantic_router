@@ -218,8 +218,10 @@
         var list = Array.isArray(info.providers) ? info.providers : [];
         var listHtml = list.length ? list.map(function (p) {
           var ok = p.available !== false;
-          return '<span class="status-pill"><i class="status-dot ' + (ok ? "" : "off") + '"></i><b>' +
-            esc(p.id) + "</b> · 失败 " + esc(p.failures || 0) + "</span>";
+          var label = p.model ? (p.id + " · " + p.model + (p.dim ? " (" + p.dim + "d)" : "")) : p.id;
+          var stateTag = p.active ? "当前启用" : "可用备选";
+          return '<span class="status-pill"><i class="status-dot ' + (ok ? (p.active ? "" : "warn") : "off") + '"></i><b>' +
+            esc(label) + "</b> · " + stateTag + " · 失败 " + esc(p.failures || 0) + "</span>";
         }).join("") : '<span class="muted small">宿主中未发现可用实例</span>';
         return '<div class="provider-card"><div class="provider-head"><b>' + esc(title) +
           '</b><span class="badge ' + (info.available ? "badge-ok" : "badge-muted") + '">' +
@@ -432,7 +434,8 @@
     var opts = '<option value="">' + esc(defaultLabel) + "</option>";
     (list || []).forEach(function (p) {
       seen[p.id] = true;
-      opts += '<option value="' + esc(p.id) + '">' + esc(p.id) +
+      var text = p.model ? (p.id + " · " + p.model + (p.dim ? " (" + p.dim + "d)" : "")) : p.id;
+      opts += '<option value="' + esc(p.id) + '">' + esc(text) +
         (p.available === false ? "（当前不可用）" : "") + "</option>";
     });
     if (cur && !seen[cur]) {
@@ -446,7 +449,7 @@
     return v != null ? String(v) : fallback;
   }
   function loadSettings() {
-    Promise.all([apiGet("settings"), state.overview ? Promise.resolve(state.overview) : apiGet("overview").then(unwrap)])
+    Promise.all([apiGet("settings"), apiGet("overview").then(unwrap)])
       .then(function (pair) {
         var s = unwrap(pair[0]) || {};
         var ov = pair[1] || {};
