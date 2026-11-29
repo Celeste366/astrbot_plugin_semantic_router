@@ -79,11 +79,15 @@ class NativeBackend:
 
     def status(self):
         active_ids = {pid for pid, _ in self.ordered()}
+        # Later instances win, and the host registry is authoritative: a provider
+        # reloaded from the dashboard must not leave a stale dimension behind.
         seen = {}
-        for pid, provider in self.ordered():
-            seen[pid] = provider
         for provider in self.instances():
-            seen.setdefault(provider_id(provider), provider)
+            seen[provider_id(provider)] = provider
+        for pid in list(seen):
+            live = self.context.get_provider_by_id(pid)
+            if live is not None:
+                seen[pid] = live
         providers = []
         for pid, provider in seen.items():
             entry = {
