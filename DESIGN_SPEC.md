@@ -64,8 +64,9 @@ from astrbot.core.provider.provider import (
 from astrbot.core.skills.skill_manager import SkillInfo, SkillManager, build_skills_prompt
 from astrbot.core.star.star import star_map, star_registry
 
-# 3. 获取当前会话正在运行的 AgentRunner（供 search_tools 元工具同步 skills_like 状态）
-from astrbot.core.pipeline.process_stage.follow_up import _ACTIVE_AGENT_RUNNERS
+# 3. 本轮活着的 ProviderRequest（供 search_tools 元工具挂载新工具，4.30+）
+#    —— 核心已删除全局 _ACTIVE_AGENT_RUNNERS，pipeline 把 req 放在此 extra 里
+event.get_extra("provider_request")  # 即 runner 正在迭代的同一 req 对象
 ```
 
 ### 2.2 必须遵守的 6 条 v4.29.4 运行时铁律
@@ -79,14 +80,11 @@ from astrbot.core.pipeline.process_stage.follow_up import _ACTIVE_AGENT_RUNNERS
    - 此时 `req.func_tool` 已完成 Persona 工具范围过滤、`tool.active` 过滤、会话 `event.plugins_name` 插件白名单过滤，并已按需挂载内置工具（`web_search_*`、`astrbot_execute_shell`、`astrbot_file_read_tool`、`FutureTaskTool`、`send_message_to_user` 等——注意内置工具在 `llm_tools.iter_builtin_tools()` 中，**不在** `llm_tools.func_list` 中！）和 `context.subagent_orchestrator.handoffs`。
    - **禁止**把不在本轮入口 `req.func_tool` 中的工具强行塞给 `req.func_tool`（唯一例外是本插件自身的 `search_tools` 元工具，前提是本插件自身在当前会话启用）。同时每次必须创建**全新的 `ToolSet()`** 赋值给 `req.func_tool`，严禁修改全局 `llm_tools.func_list` 或修改 `tool.active` 属性。
 3. **铁律 3：`search_tools` 元工具必须兼容 `full` 与 `skills_like` 两种 Schema 模式**
-   - 当宿主配置 `tool_schema_mode == "skills_like"` 时，`ToolLoopAgentRunner.reset()` 会把 `req.func_tool` 替换为无参数的轻量 `light_set`，并把原始工具集存在 `runner._skill_like_raw_tool_set`，参数工具集存在 `runner._tool_schema_param_set`。
-   - 当 `SearchToolsMetaTool.call(self, context: ContextWrapper[AstrAgentContext], **kwargs)` 在循环中动态加载新工具 `t` 时：
-     - 获取 `runner = _ACTIVE_AGENT_RUNNERS.get(event.unified_msg_origin)`；
-     - 若 `runner` 存在且 `getattr(runner, "tool_schema_mode", "full") == "skills_like"` 且 `runner._skill_like_raw_tool_set is not None`：
-       1. `runner._skill_like_raw_tool_set.add_tool(t)`
-       2. 取 `SingleSet = ToolSet([t])`，将 `SingleSet.get_light_tool_set().tools[0]` 加入 `runner.req.func_tool`
-       3. 若 `runner._tool_schema_param_set is not None`，将 `SingleSet.get_param_only_tool_set().tools[0]` 加入 `runner._tool_schema_param_set`
-     - 否则（`full` 模式）：直接 `req.func_tool.add_tool(t)`。
+   - 当宿主配置 `tool_schema_mode == "skills_like"` 时，`ToolLoopAgentRunner.reset()` 会把 `req.func_tool` 的轻量/参数派生集缓存在 runner 上（`_light_tool_set`、`_tool_schema_param_set`）。
+   - 当 `SearchToolsMetaTool.call(self, context: ContextWrapper[AstrAgentContext], **kwargs)` 在循环中动态加载新工具 `t` 时（4.30+ 做法）：
+     - 取 `live_req = event.get_extra("provider_request") or state.request`，若与 `state.request` 不是同一对象则拒绝（轮次已过期）；
+     - 再校验 `context.context.event is event`，通过后直接 `live_req.func_tool.add_tool(t)`（`ContextWrapper.tools` 与它是同一对象，runner 下一轮即读到）。
+     - `full` 模式：完全生效。`skills_like` 模式：新工具进执行集，但 runner 已建好的 light/param 缓存本轮不刷新（等核心提供轮中挂载官方 API 再补）。
 4. **铁律 4：`reset()` 之后 `req.system_prompt` 已冻结进 `messages[0]`**
    - 在 `OnLLMRequestEvent` 钩子内修改 `req.system_prompt` **完全生效**（因为 `await reset_coro` 在 `OnLLMRequestEvent` 之后才运行）。
    - 但在 Agent 工具循环开始后（即 `search_tools` 执行期间），`req.system_prompt` 已不再被读取，且强行篡改 `run_context.messages[0]` 会击穿云端模型的 **Prompt Cache（前缀缓存）**。因此 `search_tools` 解锁的工具所关联的功能提示词或 `SKILL.md` 指引，**一律直接拼入 `search_tools` 返回给模型的字符串结果中**。

@@ -492,8 +492,10 @@ class SemanticRouterEngine:
         return docs
 
     async def current_skills(self, umo):
-        # Use the same runtime and workspace paths as build_main_agent.
-        from astrbot.core.astr_main_agent import _get_workspace_path_for_umo
+        # 4.30: workspace 解析收拢到 astr_agent_runtime，和 build_main_agent 同源。
+        from astrbot.core.astr_agent_runtime.main_agent.workspace import (
+            resolve_workspace_path,
+        )
 
         runtime = (
             self.context.get_config(umo)
@@ -505,7 +507,7 @@ class SemanticRouterEngine:
             manager.list_skills, active_only=True, runtime=runtime
         )
         if runtime == "local":
-            workspace = await _get_workspace_path_for_umo(umo, self.context)
+            workspace = await resolve_workspace_path(umo, self.context)
             skills.extend(
                 await asyncio.to_thread(manager.list_workspace_skills, workspace)
             )

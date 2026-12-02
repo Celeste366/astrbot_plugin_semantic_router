@@ -7,7 +7,7 @@ from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.agent.mcp_client import MCPTool
 from astrbot.core.skills.skill_manager import SkillManager, build_skills_prompt
 from astrbot.core.star.star import star_map
-from astrbot.core.tools.cron_tools import FutureTaskTool
+from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
 
 from ..constants import META_NAME, WAKE_MARKERS
 from ..contracts import (

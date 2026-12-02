@@ -119,7 +119,6 @@ class ContextWrapper:
 def host(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT.parent))
     monkeypatch.syspath_prepend(str(ROOT))
-    runners = {}
 
     def install(path, **attrs):
         parent, _, child = path.rpartition(".")
@@ -173,15 +172,15 @@ def host(monkeypatch):
     install("astrbot.core.agent.run_context", ContextWrapper=ContextWrapper)
     install("astrbot.core.astr_agent_context", AstrAgentContext=object)
     install(
-        "astrbot.core.pipeline.process_stage.follow_up", _ACTIVE_AGENT_RUNNERS=runners
-    )
-    install(
         "astrbot.core.skills.skill_manager",
         SkillManager=Mock(),
         build_skills_prompt=build_skills_prompt,
     )
     install("astrbot.core.star.star", star_map={})
-    install("astrbot.core.tools.cron_tools", FutureTaskTool=FutureTaskTool)
+    install(
+        "astrbot.core.astr_agent_runtime.tools.cron_tools",
+        FutureTaskTool=FutureTaskTool,
+    )
     install(
         "astrbot.core.message.components",
         File=type("File", (), {}),
@@ -198,9 +197,7 @@ def host(monkeypatch):
     schema = import_module(f"{package}.semantic_router.config")
     contracts = import_module(f"{package}.semantic_router.contracts")
     try:
-        yield SimpleNamespace(
-            engine=engine, contracts=contracts, schema=schema, runners=runners
-        )
+        yield SimpleNamespace(engine=engine, contracts=contracts, schema=schema)
     finally:
         for name in list(sys.modules):
             if name == package or name.startswith(package + "."):
@@ -346,14 +343,11 @@ def test_meta_hot_loads_original_wrappers_and_returns_prompt(router, host, mode)
         await router.route(event, req)
         initial = req.system_prompt
         raw = req.func_tool
-        runner = SimpleNamespace(
-            req=req, tool_schema_mode=mode, _skill_like_raw_tool_set=None
-        )
         if mode == "skills_like":
-            runner._skill_like_raw_tool_set = raw
-            runner._tool_schema_param_set = raw.get_param_only_tool_set()
+            # 模拟 4.30 runner 建好的 light 缓存视图：本轮 schema 从它出。
             req.func_tool = raw.get_light_tool_set()
-        host.runners[event.unified_msg_origin] = runner
+        # 4.30 下 pipeline 把本轮活着的 ProviderRequest 放在此 extra 里。
+        event.set_extra("provider_request", req)
         wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
         results = await asyncio.gather(
             router.meta.call(wrapper, query="lookup"),
@@ -361,12 +355,13 @@ def test_meta_hot_loads_original_wrappers_and_returns_prompt(router, host, mode)
         )
         assert sum("Lookup rules." in result for result in results) == 1
         assert req.system_prompt == initial
-        assert raw.tools[-1] is wrapped
-        if mode == "skills_like":
-            assert req.func_tool.tools[-1].parameters == {}
-            assert (
-                runner._tool_schema_param_set.tools[-1].parameters == wrapped.parameters
-            )
+        assert req.func_tool.tools[-1] is wrapped
+        if mode == "full":
+            assert raw.tools[-1] is wrapped
+        else:
+            # skills_like 下新工具只进执行集；light 缓存由 runner 持有，
+            # 本轮 schema 不自动刷新（见 search_tools.py NOTE）。
+            assert raw.tools[-1] is not wrapped
         await router.meta.call(wrapper, query="lookup")
         assert "次数已用完" in await router.meta.call(wrapper, query="lookup")
 
