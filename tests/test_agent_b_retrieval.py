@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -113,6 +114,53 @@ def test_query_builder_denoise_anchors_and_coreference() -> None:
     )
     assert no_coref.expanded is False
     assert no_coref.retrieval_text == no_coref.primary
+
+
+@pytest.mark.parametrize(
+    "prompt, expected",
+    [
+        ("[MSG_ID:12345]", ""),
+        ("[MSG_ID:1]", ""),
+        ("看图片 [MSG_ID:-2086609109]", "看图片"),
+        ("[引用消息(Mariner: 图片 MSG_ID:12345)]", "[引用消息(Mariner: 图片)]"),
+        ("[引用消息: 内容 msg_id = -12345]", "[引用消息: 内容]"),
+        ("帮我撤回上一条消息 [MSG_ID:12345]", "帮我撤回上一条消息"),
+        (
+            "[附带图片] [附带音频] [附带文件: .pdf] [偷笑] [msg_id=1]",
+            "[附带图片] [附带音频] [附带文件: .pdf] [偷笑]",
+        ),
+        ("查 MY_MSG_ID:12345 的值", "查 MY_MSG_ID:12345 的值"),
+    ],
+)
+def test_query_builder_strips_adapter_message_ids(prompt: str, expected: str) -> None:
+    built = QueryBuilder().build(prompt=prompt, contexts=())
+    assert built.primary == built.retrieval_text == built.rerank_text == expected
+
+
+def test_query_builder_cleans_history_and_expands_short_message() -> None:
+    contexts = [
+        {"role": "user", "content": "如何进入设置？ [MSG_ID:-42]"},
+        {"role": "user", "content": "[MSG_ID:7]"},
+    ]
+    built = QueryBuilder().build(prompt="怎么开？ [MSG_ID:1044956730]", contexts=contexts)
+
+    assert built.primary == "怎么开？"
+    assert built.expanded is True
+    assert built.context_summary == "如何进入设置？"
+    assert built.retrieval_text == "怎么开？\n上下文: 如何进入设置？"
+    assert "MSG_ID" not in built.rerank_text
+    assert contexts[0]["content"] == "如何进入设置？ [MSG_ID:-42]"
+
+
+def test_query_builder_cleans_quoted_text_before_building_its_anchor() -> None:
+    builder = QueryBuilder()
+    built = builder.build(
+        prompt="看一下", contexts=(), quoted_text="内容 [偷笑] MSG_ID:-12345"
+    )
+    assert built.primary == "看一下\n[引用消息: 内容 [偷笑]]"
+
+    empty = builder.build(prompt="[MSG_ID:1]", contexts=(), quoted_text="[MSG_ID:2]")
+    assert empty.primary == ""
 
 
 def _setup_retriever() -> tuple[HybridRetriever, dict[str, bytes], set[str]]:

@@ -1,6 +1,6 @@
 # AGENT.md — `astrbot_plugin_semantic_router` Deployment & Operations Guide
 
-This document is written specifically for AI coding and deployment agents responsible for installing, upgrading, configuring, verifying, or troubleshooting **`astrbot_plugin_semantic_router`** on an **AstrBot (`>=4.29.4,<5`)** host.
+This document is written specifically for AI coding and deployment agents responsible for installing, upgrading, configuring, verifying, or troubleshooting **`astrbot_plugin_semantic_router`** on an **AstrBot (`>=4.30.0,<5`)** host.
 
 > **Security Rule**: Never hardcode or commit API keys, SSH passwords, dashboard JWT secrets, or private host IPs/tokens into this repository or plugin config files. Always read runtime credentials dynamically from the target AstrBot environment or user-supplied secure inputs, and delete temporary staging files after deployment.
 
@@ -8,9 +8,9 @@ This document is written specifically for AI coding and deployment agents respon
 
 ## 1. Plugin Overview & Architecture
 
-- **Plugin ID**: `astrbot_plugin_semantic_router` (`Display Name`: `Semantic Router`, `Version`: `v0.1.0`)
+- **Plugin ID**: `astrbot_plugin_semantic_router` (`Display Name`: `Semantic Router`, `Version`: `v0.1.1`)
 - **Repository**: `https://github.com/Celeste366/astrbot_plugin_semantic_router`
-- **Target Host**: AstrBot `>=4.29.4,<5` (zero extra `pip` dependencies; reuses libraries bundled with AstrBot v4.29.4 such as `numpy`, `aiosqlite`, `httpx`, `pytest`).
+- **Target Host**: AstrBot `>=4.30.0,<5` (reuses host libraries such as `numpy`, `aiosqlite`, and `httpx`).
 - **Core Pipeline**:
   1. **Resource Discovery (`semantic_router/discovery/`)**: Automatically indexes registered LLM `tool`, `mcp_tool`, `skill`, and `subagent` resources.
   2. **Hybrid Recall (`semantic_router/retrieval/`)**: Dense vector search (`SQLite` BLOB float32 + `NumPy`) fused with BM25 lexical retrieval via weighted Reciprocal Rank Fusion (`wRRF`).
@@ -29,7 +29,7 @@ astrbot_plugin_semantic_router/
 ├── main.py                        # Star subclass SemanticRouterPlugin, hooks, /srouter commands
 ├── metadata.yaml                  # Plugin metadata (name, version, astrbot_version, repo)
 ├── _conf_schema.json              # Native AstrBot plugin config schema (20 UI-exposed keys)
-├── requirements.txt               # Empty/comment-only (uses AstrBot v4.29.4 bundled packages)
+├── requirements.txt               # Empty/comment-only (uses AstrBot v4.30 bundled packages)
 ├── DESIGN_SPEC.md                 # Full technical architecture and design specification
 ├── agent.md                       # This AI deployment & verification manual
 ├── views/console/                 # WebUI console static assets (index.html, style.css, app.js)
@@ -59,7 +59,7 @@ astrbot_plugin_semantic_router/
 
 Before deploying, inspect the target AstrBot environment:
 
-1. **AstrBot Version**: Confirm host is `>=4.29.4,<5`.
+1. **AstrBot Version**: Confirm host is `>=4.30.0,<5`.
 2. **Native AstrBot Providers**:
    - **Embedding** (Required for semantic recall; falls back to BM25 if unavailable): Configure at least one `embedding` provider in AstrBot (for example `openai_embedding` with `Qwen/Qwen3-Embedding-8B`, dimension `4096`).
      - Vector cache keys are scoped by `embedding_profile` (`<provider_id>:<model>:<dim>`), so switching models or dimensions (e.g. `1024` → `4096`) automatically triggers clean re-embedding without dimension collisions.
@@ -159,7 +159,7 @@ Run inside the AstrBot Python environment (temporary copy if excluding `tests/` 
 ```bash
 PYTHONPATH=/AstrBot pytest -v
 ```
-All **59 tests** across `tests/test_agent_*.py`, `tests/test_integration_e2e.py`, and `tests/test_on_demand_cache.py` must pass (`59 passed, 0 failed` with `node` available on `PATH`). Remove any temporary test directory after execution.
+All **84 tests** across `tests/test_agent_*.py`, `tests/test_integration_e2e.py`, and `tests/test_on_demand_cache.py` must pass (`84 passed, 0 failed` with `node` available on `PATH`). Remove any temporary test directory after execution.
 
 ### Check 2 — Plugin Registration & WebUI Console
 Query `GET /api/v1/plugins` with `Authorization: Bearer <JWT>` and assert the `astrbot_plugin_semantic_router` entry has:
@@ -191,7 +191,7 @@ Re-check `/overview` after Playground tests to confirm provider `failures == 0`.
 
 ### Check 5 — Logs & Cleanliness
 Inspect recent AstrBot logs (`docker logs --tail 50 astrbot` or host log file):
-- Confirm `Plugin astrbot_plugin_semantic_router (v0.1.0) by yuanxia` loaded cleanly with no `ERROR` or unhandled tracebacks from `astrbot_plugin_semantic_router`.
+- Confirm `Plugin astrbot_plugin_semantic_router (v0.1.1) by yuanxia` loaded cleanly with no `ERROR` or unhandled tracebacks from `astrbot_plugin_semantic_router`.
 - Confirm zero temporary staging files remain on host/container `/tmp`.
 
 ---

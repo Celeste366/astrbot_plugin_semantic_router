@@ -171,16 +171,9 @@ def test_hot_attachment_order_and_prompt_survive_follow_up_turns(
         assert names(req) == ["pinned_m", "search_tools"]
         static_prompt = req.system_prompt.encode()
         raw = req.func_tool
-        runner = SimpleNamespace(req=req, tool_schema_mode=schema_mode)
-        if schema_mode == "skills_like":
-            runner._skill_like_raw_tool_set = raw
-            runner._tool_schema_param_set = raw.get_param_only_tool_set()
-            req.func_tool = raw.get_light_tool_set()
-        host.runners[event.unified_msg_origin] = runner
-        # AstrBot invokes the original handler from its raw tool set.
-        result = await raw.tools[-1].call(
-            SimpleNamespace(context=SimpleNamespace(event=event)), query="lookup video"
-        )
+        provider_tools = raw.get_light_tool_set() if schema_mode == "skills_like" else raw
+        event.set_extra("provider_request", req)
+        result = await search(req, event, "lookup video")
         assert "AAA rules." in result and "/video/SKILL.md" in result
         assert req.system_prompt.encode() == static_prompt
         assert raw.tools[-1] is bili
@@ -194,11 +187,10 @@ def test_hot_attachment_order_and_prompt_survive_follow_up_turns(
             "bili",
         ]
         assert names(req) == [tool.name for tool in raw.tools] == expected
-        if schema_mode == "skills_like":
-            assert [
-                tool.name for tool in runner._tool_schema_param_set.tools
-            ] == expected
-        attached = schemas(SimpleNamespace(func_tool=raw))
+        assert [tool.name for tool in provider_tools.tools] == (
+            expected[:2] if schema_mode == "skills_like" else expected
+        )
+        attached = schemas(req)
 
         for _ in range(2):
             following = request(reversed(tools), "参数已补齐", initial_prompt)

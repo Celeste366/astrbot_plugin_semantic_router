@@ -9,6 +9,9 @@ from typing import Any
 from ..contracts import BuiltQuery, QueryBuilderProtocol
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_BRACKETED_MSG_ID = re.compile(r"\[MSG_ID\s*[:=]\s*[^\]]*\]", re.I)
+_INLINE_MSG_ID = re.compile(r"(?<![A-Za-z0-9_])MSG_ID\s*[:=]\s*-?\d+\b", re.I)
+_SPACE_BEFORE_CLOSE = re.compile(r"[ \t]+(?=[)\]])")
 _MULTI_SPACE = re.compile(r"[ \t]{2,}")
 _MULTI_NEWLINE = re.compile(r"\n{3,}")
 _COREFERENCE = re.compile(
@@ -37,6 +40,9 @@ def _text_of_content(content: Any) -> str:
 
 def _clean(text: str) -> str:
     cleaned = _CONTROL_CHARS.sub("", text or "")
+    without_ids = _INLINE_MSG_ID.sub("", _BRACKETED_MSG_ID.sub("", cleaned))
+    if without_ids != cleaned:
+        cleaned = _SPACE_BEFORE_CLOSE.sub("", without_ids)
     cleaned = _MULTI_SPACE.sub(" ", cleaned)
     cleaned = _MULTI_NEWLINE.sub("\n\n", cleaned)
     return cleaned.strip()
@@ -79,8 +85,9 @@ class QueryBuilder(QueryBuilderProtocol):
                 seen_exts.append(suffix)
         for suffix in seen_exts:
             anchors.append(f"[附带文件: {suffix}]")
-        if quoted_text:
-            anchors.append(f"[引用消息: {_clip(_clean(quoted_text), 120)}]")
+        quote = _clean(quoted_text)
+        if quote:
+            anchors.append(f"[引用消息: {_clip(quote, 120)}]")
         if anchors:
             primary = f"{primary}\n{' '.join(anchors)}".strip()
 

@@ -4,6 +4,7 @@ import sys
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
+from threading import Event
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -20,8 +21,10 @@ class FunctionTool:
     active: bool = True
 
 
+@dataclass
 class MCPTool(FunctionTool):
-    mcp_server_name = "demo"
+    mcp_server_name: str = "demo"
+    mcp_tool: object = None
 
 
 class HandoffTool(FunctionTool):
@@ -182,6 +185,15 @@ def host(monkeypatch):
         FutureTaskTool=FutureTaskTool,
     )
     install(
+        "astrbot.core.astr_agent_runtime.tools.subagent",
+        SUBAGENT_TOOL_NAMES=frozenset({"spawn_agent", "list_agents"}),
+    )
+    workspace_resolver = AsyncMock()
+    install(
+        "astrbot.core.astr_agent_runtime.main_agent.workspace",
+        resolve_workspace_path=workspace_resolver,
+    )
+    install(
         "astrbot.core.message.components",
         File=type("File", (), {}),
         Reply=type("Reply", (), {}),
@@ -196,8 +208,15 @@ def host(monkeypatch):
     engine = import_module(f"{package}.semantic_router.engine")
     schema = import_module(f"{package}.semantic_router.config")
     contracts = import_module(f"{package}.semantic_router.contracts")
+    extractor = import_module(f"{package}.semantic_router.discovery.extractor")
     try:
-        yield SimpleNamespace(engine=engine, contracts=contracts, schema=schema)
+        yield SimpleNamespace(
+            engine=engine,
+            contracts=contracts,
+            schema=schema,
+            extractor=extractor,
+            resolve_workspace_path=workspace_resolver,
+        )
     finally:
         for name in list(sys.modules):
             if name == package or name.startswith(package + "."):
@@ -251,6 +270,261 @@ def router(host, tmp_path):
 def test_main_import_with_mock_host(host):
     main = import_module(f"{ROOT.name}.main")
     assert callable(main.SemanticRouterPlugin.execute_semantic_routing)
+
+
+@pytest.mark.parametrize(
+    "history, expected",
+    [
+        ([{"role": "user", "content": "历史"}], [{"role": "user", "content": "历史"}]),
+        ('[{"role": "user", "content": "历史"}]', [{"role": "user", "content": "历史"}]),
+        (None, []),
+        ("invalid JSON", []),
+        ('{"role": "user"}', []),
+    ],
+)
+def test_srouter_test_accepts_conversation_history_formats(host, history, expected):
+    main = import_module(f"{ROOT.name}.main")
+    dry_run = AsyncMock(return_value={"candidates": []})
+    plugin = SimpleNamespace(
+        engine=SimpleNamespace(dry_run_playground=dry_run),
+        context=SimpleNamespace(
+            conversation_manager=SimpleNamespace(
+                get_curr_conversation_id=AsyncMock(return_value="current"),
+                get_conversation=AsyncMock(return_value=SimpleNamespace(history=history)),
+            )
+        ),
+    )
+    event = SimpleNamespace(
+        unified_msg_origin="test:session:one",
+        message_str="/srouter test 整理 历史",
+        is_admin=lambda: True,
+        plain_result=lambda text: text,
+    )
+
+    async def run():
+        return [item async for item in main.SemanticRouterPlugin.test_route(plugin, event)]
+
+    assert asyncio.run(run()) == ["未命中资源。"]
+    dry_run.assert_awaited_once_with(
+        prompt="整理 历史", contexts=expected, umo=event.unified_msg_origin
+    )
+
+
+def test_current_skills_coalesces_scans_and_expires(router, host, monkeypatch):
+    del router.current_skills
+    now = [100.0]
+    monkeypatch.setattr(host.engine, "monotonic", lambda: now[0])
+    router.context.get_config = lambda umo: {}
+    manager = host.engine.SkillManager.return_value
+    skill = SkillInfo("alpha", "/alpha/SKILL.md")
+    manager.list_skills.return_value = [skill]
+
+    async def run():
+        first, second = await asyncio.gather(
+            router.current_skills("one"), router.current_skills("one")
+        )
+        manager.list_skills.assert_called_once_with(active_only=True, runtime="none")
+        first.clear()
+        assert second == [skill]
+        now[0] = 129.9
+        assert await router.current_skills("one") == [skill]
+        assert manager.list_skills.call_count == 1
+        now[0] = 130.0
+        assert await router.current_skills("one") == [skill]
+        assert manager.list_skills.call_count == 2
+
+    asyncio.run(run())
+
+
+def test_current_skills_cache_keys_and_reindex(router, host, monkeypatch):
+    del router.current_skills
+    router.context.get_config = lambda umo: {
+        "provider_settings": {"computer_use_runtime": umo.split(":")[0]}
+    }
+    router.context.get_all_stars = list
+    router.store.get_all_overrides.return_value = {}
+    router.store.list_prompt_fragments.return_value = []
+    monkeypatch.setattr(host.engine, "discover", lambda context: ([], []))
+    host.resolve_workspace_path.side_effect = lambda umo, context: Path(
+        "/workspaces", umo.split(":")[1]
+    )
+    manager = host.engine.SkillManager.return_value
+    manager.list_skills.side_effect = lambda *, active_only, runtime: [
+        SkillInfo(runtime, f"/{runtime}/SKILL.md")
+    ]
+    manager.list_workspace_skills.side_effect = lambda path: [
+        SkillInfo(path.name, str(path / "SKILL.md"))
+    ]
+
+    async def names(umo):
+        return [skill.name for skill in await router.current_skills(umo)]
+
+    async def run():
+        assert await names("local:one") == ["local", "one"]
+        assert await names("local:two") == ["local", "two"]
+        assert await names("sandbox:one") == ["sandbox"]
+        assert await names("none:one") == ["none"]
+        assert await names("sandbox:two") == ["sandbox"]
+        assert await names("local:one:other") == ["local", "one"]
+        assert manager.list_skills.call_count == 4
+        assert manager.list_workspace_skills.call_count == 2
+        assert [call.args[0] for call in host.resolve_workspace_path.await_args_list] == [
+            "local:one", "local:two", "local:one:other"
+        ]
+
+        await router.trigger_reindex()
+        assert await names("local:one") == ["local", "one"]
+        assert manager.list_skills.call_count == 5
+        assert manager.list_workspace_skills.call_count == 3
+
+    asyncio.run(run())
+
+
+def test_skill_cache_invalidation_discards_an_in_flight_scan(router, host):
+    del router.current_skills
+    router.context.get_config = lambda umo: {}
+    manager = host.engine.SkillManager.return_value
+    release_scan = Event()
+    old = SkillInfo("old", "/old/SKILL.md")
+    new = SkillInfo("new", "/new/SKILL.md")
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        scan_started = asyncio.Event()
+
+        def scan(**kwargs):
+            if manager.list_skills.call_count == 1:
+                loop.call_soon_threadsafe(scan_started.set)
+                assert release_scan.wait(timeout=5)
+                return [old]
+            return [new]
+
+        manager.list_skills.side_effect = scan
+        pending = asyncio.create_task(router.current_skills("one"))
+        await asyncio.wait_for(scan_started.wait(), timeout=5)
+        router.invalidate_skill_cache()
+        release_scan.set()
+        assert await pending == [old]
+        assert await router.current_skills("one") == [new]
+        assert manager.list_skills.call_count == 2
+
+    asyncio.run(run())
+
+
+def test_snapshot_reuses_only_integer_token_estimates(host, monkeypatch):
+    estimate = Mock(wraps=host.extractor.estimate)
+    monkeypatch.setattr(host.extractor, "estimate", estimate)
+    req = ProviderRequest(
+        ToolSet([FunctionTool(name) for name in ("known", "zero", "unknown", "invalid")]),
+        system_prompt="persona",
+    )
+    event = AstrMessageEvent()
+    pool = host.extractor.snapshot(
+        event, req, [], "", known_tokens={"tool:known": 99, "tool:zero": 0, "tool:invalid": "5"}
+    )
+    assert pool.initial_estimated_tokens == len("persona{}unknown{}invalid") + 99
+    assert [call.args[0] for call in estimate.call_args_list] == [
+        "persona", "{}unknown", "{}invalid"
+    ]
+
+    estimate.reset_mock()
+    pool = host.extractor.snapshot(event, req, [], "")
+    assert pool.initial_estimated_tokens == len("persona{}known{}zero{}unknown{}invalid")
+    assert estimate.call_count == 5
+
+
+def test_route_reuses_indexed_token_estimates_and_counts_dynamic_meta(
+    router, host, monkeypatch
+):
+    router.settings.save({"router_mode": "on_demand", "always_keep_resources": ["alpha"]})
+    tool = FunctionTool("alpha", "a tool", {"type": "object"})
+    doc = host.extractor.tool_document(tool, {}, "")
+    doc.estimated_schema_tokens = 123
+    router.documents = {doc.resource_id: doc}
+    estimate_tool_tokens = host.extractor.estimate_tool_tokens
+    count_tool = Mock(wraps=estimate_tool_tokens)
+    monkeypatch.setattr(host.extractor, "estimate_tool_tokens", count_tool)
+    monkeypatch.setattr(host.engine, "estimate_tool_tokens", count_tool)
+    make_tool_set = Mock(wraps=ToolSet)
+    monkeypatch.setattr(host.engine, "ToolSet", make_tool_set)
+    req = ProviderRequest(ToolSet([tool]), system_prompt="persona")
+
+    trace = asyncio.run(router.route(AstrMessageEvent(), req))
+
+    assert trace.tokens_before == 123 + len("persona")
+    meta = next(tool for tool in req.func_tool.tools if tool.name == "search_tools")
+    count_tool.assert_called_once_with(meta)
+    make_tool_set.assert_called_once_with([tool, meta])
+    assert trace.tokens_after == (
+        123 + len(req.system_prompt) + estimate_tool_tokens(meta)
+    )
+
+
+def test_route_cleans_query_without_changing_request_or_event_text(router):
+    query_builder = import_module(f"{ROOT.name}.semantic_router.retrieval.query_builder")
+    router.query_builder = query_builder.QueryBuilder()
+    router.settings.save({"router_mode": "active"})
+    event = AstrMessageEvent()
+    text = "怎么开？ [MSG_ID:-1]"
+    event.message_str = text
+    req = ProviderRequest(
+        ToolSet([]), prompt=text, contexts=[{"role": "user", "content": "前面的设置"}]
+    )
+
+    trace = asyncio.run(router.route(event, req))
+
+    assert trace.query_primary == "怎么开？"
+    assert trace.query_retrieval == "怎么开？\n上下文: 前面的设置"
+    assert req.prompt == event.message_str == text
+
+
+def test_discover_accepts_context_without_legacy_subagent_orchestrator(host):
+    subagent = FunctionTool("spawn_agent")
+    manager = SimpleNamespace(func_list=[], iter_builtin_tools=lambda: [subagent])
+    context = SimpleNamespace(get_llm_tool_manager=lambda: manager)
+    host.extractor.SkillManager.return_value.list_skills.return_value = []
+
+    assert host.extractor.discover(context) == ([subagent], [])
+    assert host.extractor.tool_identity(subagent) == (
+        "subagent:spawn_agent", host.contracts.ResourceKind.SUBAGENT, "AstrBot"
+    )
+
+
+def test_mcp_resource_id_uses_raw_name_and_pool_uses_runtime_name(host):
+    tool = MCPTool(
+        name="mcp__srv__act", mcp_server_name="srv", mcp_tool=SimpleNamespace(name="act")
+    )
+    wrapped = _PermissionGuardedTool(tool)
+    req = ProviderRequest(ToolSet([wrapped]))
+    doc = host.extractor.tool_document(wrapped, {}, "")
+    pool = host.extractor.snapshot(AstrMessageEvent(), req, [], "")
+
+    assert doc.kind == host.contracts.ResourceKind.MCP_TOOL
+    assert doc.resource_id == "mcp:srv:act"
+    assert pool.tools_by_resource_id == {"mcp:srv:act": wrapped}
+    assert pool.tool_name_to_resource_id == {"mcp__srv__act": "mcp:srv:act"}
+
+
+def test_subagent_wakeup_protects_only_subagents_in_the_turn_pool(host):
+    event = AstrMessageEvent()
+    req = ProviderRequest(ToolSet([FunctionTool("spawn_agent"), FunctionTool("alpha")]))
+    assert not host.extractor.snapshot(event, req, [], "").protected_resource_ids
+    event.set_extra("_subagent_wakeup", {"task_id": "completed"})
+    pool = host.extractor.snapshot(event, req, [], "")
+    assert pool.protected_resource_ids == {"subagent:spawn_agent"}
+
+
+def test_discover_handles_v430_manager_without_iter_builtin_tools(host, monkeypatch):
+    plugin_tool = FunctionTool("plugin_tool")
+    builtin_tool = FunctionTool("web_search_deepseek")
+    manager = SimpleNamespace(func_list=[plugin_tool])
+    context = SimpleNamespace(get_llm_tool_manager=lambda: manager)
+    host.extractor.SkillManager.return_value.list_skills.return_value = []
+    monkeypatch.setattr(
+        host.extractor, "_discover_runtime_builtin_tools", lambda: [builtin_tool]
+    )
+
+    assert host.extractor.discover(context) == ([plugin_tool, builtin_tool], [])
 
 
 def test_guarded_mcp_and_handoff_are_original_instances(router):
@@ -343,9 +617,7 @@ def test_meta_hot_loads_original_wrappers_and_returns_prompt(router, host, mode)
         await router.route(event, req)
         initial = req.system_prompt
         raw = req.func_tool
-        if mode == "skills_like":
-            # 模拟 4.30 runner 建好的 light 缓存视图：本轮 schema 从它出。
-            req.func_tool = raw.get_light_tool_set()
+        provider_tools = raw.get_light_tool_set() if mode == "skills_like" else raw
         # 4.30 下 pipeline 把本轮活着的 ProviderRequest 放在此 extra 里。
         event.set_extra("provider_request", req)
         wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
@@ -355,13 +627,9 @@ def test_meta_hot_loads_original_wrappers_and_returns_prompt(router, host, mode)
         )
         assert sum("Lookup rules." in result for result in results) == 1
         assert req.system_prompt == initial
-        assert req.func_tool.tools[-1] is wrapped
-        if mode == "full":
-            assert raw.tools[-1] is wrapped
-        else:
-            # skills_like 下新工具只进执行集；light 缓存由 runner 持有，
-            # 本轮 schema 不自动刷新（见 search_tools.py NOTE）。
-            assert raw.tools[-1] is not wrapped
+        assert req.func_tool is raw
+        assert raw.tools[-1] is wrapped
+        assert ("lookup" in {tool.name for tool in provider_tools.tools}) == (mode == "full")
         await router.meta.call(wrapper, query="lookup")
         assert "次数已用完" in await router.meta.call(wrapper, query="lookup")
 

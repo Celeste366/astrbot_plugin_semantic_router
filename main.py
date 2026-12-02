@@ -185,9 +185,16 @@ class SemanticRouterPlugin(Star):
         umo = event.unified_msg_origin
         cid = await manager.get_curr_conversation_id(umo)
         conversation = await manager.get_conversation(umo, cid) if cid else None
-        history = json.loads(conversation.history or "[]") if conversation else []
+        history = getattr(conversation, "history", None)
+        if isinstance(history, str):
+            try:
+                history = json.loads(history)
+            except json.JSONDecodeError:
+                history = None
         result = await self.engine.dry_run_playground(
-            prompt=prompt, contexts=history, umo=umo
+            prompt=prompt,
+            contexts=history if isinstance(history, list) else [],
+            umo=umo,
         )
         lines = [
             f"{c['name']} · {c['rerank_score'] if c['rerank_score'] is not None else '—'} · {c['reason']}"

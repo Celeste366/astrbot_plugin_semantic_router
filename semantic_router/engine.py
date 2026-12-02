@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import PurePath
 from time import monotonic, time
 from types import SimpleNamespace
+from weakref import WeakValueDictionary
 
 from astrbot.api import ToolSet, logger
 from astrbot.core.message.components import File, Reply
@@ -31,6 +32,7 @@ from .decision.enhancer import DecisionEnhancer
 from .discovery.extractor import (
     discover,
     estimate,
+    estimate_tool_tokens,
     skill_document,
     snapshot,
     tool_document,
@@ -48,6 +50,9 @@ from .prompt_router.rewriter import SKILLS_BLOCK, PromptRewriter, append_text
 from .providers.circuit_breaker import ProviderUnavailable
 from .providers.native_adapters import DecisionAdapter, EmbeddingAdapter, RerankAdapter
 from .retrieval.tokenizer import tokenize_query
+
+
+_SKILL_CACHE_TTL = 30.0
 
 
 @dataclass(slots=True)
@@ -91,6 +96,10 @@ class SemanticRouterEngine:
         self.generation = 0
         self.registration_revision = -1
         self.query_cache = OrderedDict()
+        self._skill_cache: dict[tuple[str, str], tuple[float, tuple]] = {}
+        self._skill_cache_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self.selector = Selector()
         self.sticky = SessionStickyStore()
         self.rewriter = PromptRewriter()
@@ -108,6 +117,7 @@ class SemanticRouterEngine:
         self.conflict_warnings()
 
     async def close(self):
+        self.invalidate_skill_cache()
         try:
             await self.recorder.stop()
         finally:
@@ -168,6 +178,7 @@ class SemanticRouterEngine:
         ]
 
     async def trigger_reindex(self, force_full=False):
+        self.invalidate_skill_cache()
         async with self.index_lock:
             tools, skills = await asyncio.to_thread(discover, self.context)
             side, fragments = await asyncio.to_thread(
@@ -491,27 +502,51 @@ class SemanticRouterEngine:
                 docs[rid] = skill_document(skill, self.enrichments, self.profile)
         return docs
 
-    async def current_skills(self, umo):
-        # 4.30: workspace 解析收拢到 astr_agent_runtime，和 build_main_agent 同源。
-        from astrbot.core.astr_agent_runtime.main_agent.workspace import (
-            resolve_workspace_path,
-        )
+    def invalidate_skill_cache(self):
+        # In-flight scans keep their old cache reference and cannot refill this one.
+        self._skill_cache = {}
 
+    async def current_skills(self, umo):
         runtime = (
             self.context.get_config(umo)
             .get("provider_settings", {})
             .get("computer_use_runtime", "none")
         )
-        manager = SkillManager()
-        skills = await asyncio.to_thread(
-            manager.list_skills, active_only=True, runtime=runtime
-        )
+        workspace = None
         if runtime == "local":
-            workspace = await resolve_workspace_path(umo, self.context)
-            skills.extend(
-                await asyncio.to_thread(manager.list_workspace_skills, workspace)
+            from astrbot.core.astr_agent_runtime.main_agent.workspace import (
+                resolve_workspace_path,
             )
-        return skills
+
+            workspace = await resolve_workspace_path(umo, self.context)
+        key = runtime, str(workspace) if workspace else ""
+        cached = self._skill_cache.get(key)
+        if cached is not None and monotonic() < cached[0]:
+            return list(cached[1])
+
+        lock = self._skill_cache_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            cache = self._skill_cache
+            now = monotonic()
+            cached = cache.get(key)
+            if cached is not None and now < cached[0]:
+                return list(cached[1])
+            for expired_key in [k for k, (expiry, _) in cache.items() if expiry <= now]:
+                del cache[expired_key]
+
+            manager = SkillManager()
+            skills = tuple(
+                await asyncio.to_thread(
+                    manager.list_skills, active_only=True, runtime=runtime
+                )
+            )
+            if runtime == "local":
+                workspace_skills = await asyncio.to_thread(
+                    manager.list_workspace_skills, workspace
+                )
+                skills += tuple(workspace_skills)
+            cache[key] = monotonic() + _SKILL_CACHE_TTL, skills
+            return list(skills)
 
     async def route(self, event, req):
         event.set_extra(TURN_KEY, None)
@@ -522,8 +557,11 @@ class SemanticRouterEngine:
         original_prompt = req.system_prompt
         baseline = event.get_extra(BASELINE_KEY) or original_prompt or ""
         # Capture the exact authorized request before the first background await.
+        # The snapshot only reads the tool sequence, so it needs no new ToolSet.
         entry = SimpleNamespace(
-            func_tool=ToolSet(list(getattr(req.func_tool, "tools", ()) or ())),
+            func_tool=SimpleNamespace(
+                tools=tuple(getattr(req.func_tool, "tools", ()) or ())
+            ),
             system_prompt=original_prompt,
             conversation=req.conversation,
             session_id=req.session_id,
@@ -539,7 +577,15 @@ class SemanticRouterEngine:
                 f"Semantic Router: skill discovery failed ({type(exc).__name__})"
             )
             skill_list = self.skills
-        pool = snapshot(event, entry, skill_list, baseline)
+        pool = snapshot(
+            event,
+            entry,
+            skill_list,
+            baseline,
+            known_tokens={
+                rid: doc.estimated_schema_tokens for rid, doc in self.documents.items()
+            },
+        )
         if pool.tools_by_resource_id and not req.session_id and not req.conversation:
             # Host-created requests carry a conversation. Ad-hoc requests use
             # their own turn ID when they supply no conversation identity.
@@ -747,14 +793,14 @@ class SemanticRouterEngine:
 
     def _record_selection(self, trace, candidates, reasons, pool, docs, tools, output):
         trace.selected_tool_count = len(tools)
-        trace.tokens_after = estimate(output) + sum(
-            estimate(
-                json.dumps(t.parameters or {}, ensure_ascii=False)
-                + t.name
-                + (t.description or "")
-            )
-            for t in tools
-        )
+        trace.tokens_after = estimate(output)
+        for tool in tools:
+            rid = pool.tool_name_to_resource_id.get(tool.name)
+            doc = docs.get(rid)
+            if doc is None:
+                trace.tokens_after += estimate_tool_tokens(tool)
+            else:
+                trace.tokens_after += doc.estimated_schema_tokens
         self.annotate(trace, candidates, reasons, pool, docs)
 
     def annotate(self, trace, candidates, reasons, pool, docs):

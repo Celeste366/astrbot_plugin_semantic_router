@@ -81,21 +81,15 @@ def test_chat_guarded_tool_and_progressive_discovery(host, tmp_path, mode):
             trace = await engine.route(event, req)
             assert not trace.degraded_stages
             assert {t.name for t in req.func_tool.tools} == {"pinned", "search_tools"}
-            runner = SimpleNamespace(req=req, tool_schema_mode=mode, _skill_like_raw_tool_set=None)
             raw = req.func_tool
-            if mode == "skills_like":
-                runner._skill_like_raw_tool_set = raw
-                runner._tool_schema_param_set = raw.get_param_only_tool_set()
-                req.func_tool = raw.get_light_tool_set()
-            host.runners[event.unified_msg_origin] = runner
+            provider_tools = raw.get_light_tool_set() if mode == "skills_like" else raw
+            event.set_extra("provider_request", req)
             result = await engine.meta.call(SimpleNamespace(context=SimpleNamespace(event=event)), query="lookup")
             assert "lookup" in result
             assert wrapped in raw.tools
             with pytest.raises(PermissionError):
                 next(t for t in raw.tools if t.name == "lookup").invoke(False)
-            if mode == "skills_like":
-                assert any(t.name == "lookup" for t in req.func_tool.tools)
-                assert any(t.name == "lookup" for t in runner._tool_schema_param_set.tools)
+            assert ("lookup" in {t.name for t in provider_tools.tools}) == (mode == "full")
             direct = ProviderRequest(ToolSet([wrapped, pinned]), "lookup")
             await engine.route(AstrMessageEvent("other"), direct)
             assert next(t for t in direct.func_tool.tools if t.name == "lookup") is wrapped

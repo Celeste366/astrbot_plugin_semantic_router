@@ -4,4 +4,4 @@ desc: 按需路由 AstrBot 工具、技能和功能提示词。
 version: v0.1.1
 author: yuanxia
 repo: https://github.com/Celeste366/astrbot_plugin_semantic_router
-astrbot_version: ">=4.29.4,<5"
+astrbot_version: ">=4.30.0,<5"

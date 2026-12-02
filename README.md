@@ -1,6 +1,6 @@
 # Semantic Router (`astrbot_plugin_semantic_router`)
 
-面向 **AstrBot (`>=4.29.4,<5`)** 的原生按需语义路由插件。  
+面向 **AstrBot (`>=4.30.0,<5`)** 的原生按需语义路由插件。
 通过 **Embedding 向量召回 + BM25 关键词检索 + Rerank 语义重排 + 可选 Decision 模型增强**，在每轮对话中动态筛选实际需要的 Tool、MCP Tool、Skill、SubAgent 与功能性系统提示词，在保障工具召回率的前提下显著降低主模型上下文 Token 消耗。
 
 > **AI Agent 自动部署说明**：如果你正在通过 AI Agent 部署或维护本插件，请优先阅读仓库根目录的 [agent.md](./agent.md)。  
@@ -10,12 +10,15 @@
 
 ## 核心特性
 
-- **默认 `on_demand` 缓存友好按需路由**
+- **默认 `on_demand` 缓存友好按需路由与低开销执行**
   - **前缀零抖动**：默认工作模式为 `on_demand`。首轮仅暴露静态 Layer 1 常驻工具（`always_keep_resources`、系统受保护工具）与 `search_tools`，并保持 `system_prompt` 与 `search_tools` 描述静态一致；通过 `search_tools` 按需热挂载的新工具按 `(seq, last_turn)` 稳定追加到末尾并在若干轮内粘性保持（`on_demand_sticky_turns` / `on_demand_sticky_max_keep`），最大化保持 LLM KV Cache 前缀命中率。
+  - **低本地延迟**：按 `(runtime, workspace_path)` 对磁盘 Skill 列表做 30 秒 TTL 缓存（并发单飞、重建索引自动失效），请求快照与路由统计复用已索引工具的 `estimated_schema_tokens` 并使用轻量只读快照，避免每轮重复磁盘扫描与整池 Schema 校验。
   - **传统全动态 `active` 模式可选**：仍保留原有每轮全自动语义过滤 + Prompt 片段动态裁剪的 `active` 模式，以及仅观测不改写的 `shadow` 模式。
-- **零额外依赖，原生集成 AstrBot v4.29.4**
+- **零额外依赖，原生集成 AstrBot v4.30**
   - 直接复用 AstrBot 原生 `embedding` / `rerank` / `decision` Provider 体系与内置依赖（`numpy`、`aiosqlite`、`httpx`），无需额外安装第三方 Python 包。
-- **多阶段混合检索与三区筛选**
+  - 完整适配 AstrBot v4.30 运行时：支持 `astr_agent_runtime` 新模块路径、原生子代理工具（`SUBAGENT_TOOL_NAMES`）与 `_subagent_wakeup` 唤醒保护、MCP 工具名 `mcp__<server>__<tool>` 的资源 ID 归一化（`mcp:<server>:<raw_name>`）及事件溯源历史兼容。
+- **多阶段混合检索、降噪与三区筛选**
+  - **查询降噪**：自动清洗 OneBot 等适配器注入的 `[MSG_ID:...]` 及引用内嵌 `MSG_ID` 噪声（不改写主模型看到的原始消息文本），减少消息管理工具误召回并修复短句指代扩展。
   - **混合召回**：`SQLite (float32 BLOB) + NumPy` 向量检索与 BM25 词法检索通过 `wRRF` 融合。
   - **语义重排**：支持三区阈值（`low_threshold` / `gray_keep_threshold` / `high_threshold`）与相对峰值截断（`dropoff_ratio`），普通纯闲聊场景可自动筛除业务工具。
   - **可选 Decision 增强**：默认关闭（`off`），支持 `gray_zone` 或 `always` 模式分批裁决复杂意图。
@@ -37,7 +40,7 @@
 
 ### 1. 环境前置条件
 
-- **AstrBot 版本**：`>=4.29.4,<5`
+- **AstrBot 版本**：`>=4.30.0,<5`
 - **Provider 配置**（在 AstrBot 控制台配置即可，插件默认自动选择第一个可用实例，也可手动指定 ID）：
   - **Embedding Provider**（建议，如 `Qwen/Qwen3-Embedding-8B`）
   - **Rerank Provider**（建议，如 `Qwen/Qwen3-VL-Reranker-8B`）
@@ -141,4 +144,4 @@ register_resource_enrichment(
 PYTHONPATH=/AstrBot pytest -v
 ```
 
-当前测试套件包含 59 个测试用例（覆盖 `on_demand` 缓存保前缀与有序粘性尾、`search_tools` 热加载、核心引擎、策略与粘性会话、Prompt 路由、检索与重排、SQLite WAL 存储、观测与校准、WebUI API 及前端契约）。
+当前测试套件包含 84 个测试用例（覆盖 `on_demand` 缓存保前缀与有序粘性尾、Skill TTL 缓存与 Token 估算复用、`MSG_ID` 降噪、AstrBot v4.30 MCP/子代理与无 `iter_builtin_tools` 兼容、`search_tools` 热加载、核心引擎、策略与粘性会话、Prompt 路由、检索与重排、SQLite WAL 存储、观测与校准、WebUI API 及前端契约）。
